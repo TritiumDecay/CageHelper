@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         Cage Helper
 // @author       Tritium Decay
-// @version      4.4.9
+// @version      4.4.13
 // @homepageURL  https://github.com/TritiumDecay/CageHelper
 // @updateURL    https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.js
 // @downloadURL  https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.js
@@ -721,6 +721,7 @@ const addTooltip = (target, contentProvider, { preferAbove = false } = {}) => {
         controller?.abort();
         tooltip?.remove();
         tooltip = undefined;
+        cageRepositionNotices();
     };
     const scheduleHide = () => { cancel(); timer = setTimeout(hide, 250); };
     const show = () => {
@@ -746,6 +747,7 @@ const addTooltip = (target, contentProvider, { preferAbove = false } = {}) => {
                 : rect.bottom + box.height + 4 > innerHeight && rect.top > innerHeight - rect.bottom;
             element.style.left = `${Math.max(6, Math.min(rect.left, innerWidth - box.width - 6))}px`;
             element.style.top = `${Math.max(4, above ? rect.top - box.height - 4 : rect.bottom + 4)}px`;
+            cageRepositionNotices();
         };
         element.addEventListener("pointerenter", cancel, opts);
         element.addEventListener("pointerleave", scheduleHide, opts);
@@ -3701,6 +3703,7 @@ function showCageCreationCategory (anchor, onChoose) {
         if (above === undefined) above = window.innerHeight - bottom < Math.min(260, window.innerHeight * .55) && top > window.innerHeight - bottom;
         menu.style.left = `${Math.max(6, Math.min(x, window.innerWidth - menu.offsetWidth - 6))}px`;
         menu.style.top = `${above ? top - menu.offsetHeight - 3 : bottom + 3}px`;
+        cageRepositionNotices();
     }
     function close (restoreFocus = false) {
         if (!open) return;
@@ -3709,9 +3712,10 @@ function showCageCreationCategory (anchor, onChoose) {
         menu.remove();
         anchor.setAttribute("aria-expanded", "false");
         if (cageCategoryDialog?.close === close) cageCategoryDialog = undefined;
+        cageRepositionNotices();
         if (restoreFocus && anchor.isConnected && !anchor.disabled) anchor.focus({ preventScroll: true });
     }
-    cageCategoryDialog = { close };
+    cageCategoryDialog = { close, anchor, menu };
     function addOption (label, category) {
         const option = document.createElement("button");
         option.type = "button";
@@ -4135,6 +4139,20 @@ const cageNoticeLatest = new WeakMap();
 function cageNoticeAnchor(anchor, fallback = null) {
     return { anchor, fallback, rect: anchor?.getBoundingClientRect?.() };
 }
+const cageNoticeSurfaces = ".ex-cage-ui-tip, .ex-cage-creation-menu, .ex-cage-page-panel:not([hidden])";
+function cageRepositionNotices() {
+    for (const notice of cageNotices) notice.position();
+}
+function cageNoticePosition(rect, obstacles, width, height, vw, vh) {
+    const gap = 8, maxX = vw - width - gap, maxY = vh - height - gap;
+    const clamp = (value, max) => Math.max(gap, Math.min(value, max));
+    const x = clamp(rect?.left ?? maxX, maxX), y = clamp(rect?.top ?? maxY, maxY);
+    const points = rect ? [[x, rect.bottom + gap], [rect.right + gap, y],
+        [rect.left - width - gap, y], [x, rect.top - height - gap]] : [];
+    points.push([maxX, maxY], [gap, maxY], [maxX, gap], [gap, gap]);
+    return points.find(([left, top]) => left >= gap && top >= gap && left <= maxX && top <= maxY &&
+        !obstacles.some(box => left < box.right && left + width > box.left && top < box.bottom && top + height > box.top));
+}
 function showMessage (msg, source, state = "info", duration = 2700) {
     if (!msg || !document.body) return () => {};
     const spot = source && Object.hasOwn(source, "rect") ? source : cageNoticeAnchor(source);
@@ -4151,14 +4169,22 @@ function showMessage (msg, source, state = "info", duration = 2700) {
     let timer, cleanup, removed = false;
     const position = () => {
         const anchor = spot.anchor?.isConnected && spot.anchor.getClientRects().length ? spot.anchor : spot.fallback?.isConnected && spot.fallback.getClientRects().length ? spot.fallback : null;
-        const rect = anchor?.getBoundingClientRect() || spot.rect;
-        const x = rect?.left ?? innerWidth - el.offsetWidth - 16;
-        const below = (rect?.bottom ?? innerHeight - el.offsetHeight - 24) + 7;
-        const y = below + el.offsetHeight <= innerHeight - 8 ? below : (rect?.top ?? innerHeight - 12) - el.offsetHeight - 7;
-        el.style.left = `${Math.max(8, Math.min(x, innerWidth - el.offsetWidth - 8))}px`;
-        el.style.top = `${Math.max(8, Math.min(y, innerHeight - el.offsetHeight - 8))}px`;
+        const visible = element => element?.isConnected && element.getClientRects().length;
+        const category = cageCategoryDialog;
+        const fromCategory = category && (category.anchor === spot.anchor || category.anchor === spot.fallback || category.menu.contains(anchor));
+        const surface = fromCategory && visible(category.menu) ? category.menu : anchor?.closest(cageNoticeSurfaces);
+        const control = anchor?.getBoundingClientRect();
+        const rect = surface?.getBoundingClientRect() || control || spot.rect;
+        const obstacles = [...document.querySelectorAll(cageNoticeSurfaces)].filter(visible).map(node => node.getBoundingClientRect());
+        if (control) obstacles.push(control);
+        const point = cageNoticePosition(rect, obstacles, el.offsetWidth, el.offsetHeight, innerWidth, innerHeight);
+        el.style.visibility = point ? "" : "hidden";
+        if (point) {
+            el.style.left = `${point[0]}px`;
+            el.style.top = `${point[1]}px`;
+        }
     };
-    const notice = { remove() {
+    const notice = { position, remove() {
         if (removed) return;
         removed = true;
         clearTimeout(timer); clearTimeout(cleanup);
@@ -4818,7 +4844,7 @@ function initializeHentaiFoundry () {
 
 function cageXUnavailableRoute (path) {
     const post = /^\/([a-z0-9_]{1,15})\/status\/\d+(?:\/(?:photo|video)\/\d+)?\/?$/i.exec(path);
-    const profile = /^\/([a-z0-9_]{1,15})(?:\/(?:media|with_replies|highlights|articles|likes))?\/?$/i.exec(path);
+    const profile = /^\/([a-z0-9_]{1,15})(?:\/(?:all|media|with_replies|highlights|articles|likes))?\/?$/i.exec(path);
     const handle = (post || profile)?.[1];
     if (!handle || /^(?:home|explore|search|i|intent|messages|settings|notifications|login|signup|compose|tos|privacy|bookmarks|communities)$/i.test(handle)) return null;
     return { url: 'https://x.com/' + handle, handle, post: !!post };
@@ -4829,14 +4855,52 @@ function cageXNoticeMatches (raw) {
     return /^(?:Account suspended|This account doesn't exist\.?|Hmm\s*(?:\.{3}|…)\s*this page doesn't exist\.(?:\s*Try searching for something else\.)?)$/i.test(text);
 }
 
-function cageXUnavailableNotice (column) {
-    if (!column || column.querySelector('[data-testid="UserProfileHeader_Items"], [data-testid="UserDescription"], article[data-testid="tweet"]')) return null;
+function cageXSuspendedPostNoticeMatches (raw) {
+    return /^This post is from a suspended account\.?\s*(?:Learn more)?$/i.test(raw.replace(/\s+/g, ' ').trim());
+}
+
+function cageXNativeNoticeText (element) {
+    if (!element.querySelector('[data-cage-x-unavailable]')) return element.textContent || '';
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let text = '', node;
+    while ((node = walker.nextNode())) {
+        if (!node.parentElement?.closest('[data-cage-x-unavailable]')) text += node.nodeValue || '';
+    }
+    return text;
+}
+
+function cageXSuspendedPostBanner (element, column, tweet) {
+    let outer = null, rounded = null;
+    for (let part = element, depth = 0; part && part !== column && part !== tweet && depth < 12; part = part.parentElement, depth++) {
+        if (part.matches('article, section, [data-testid="cellInnerDiv"]')) break;
+        const text = cageXNativeNoticeText(part);
+        if (text.length > 160) break;
+        if (!cageXSuspendedPostNoticeMatches(text)) {
+            if (outer) break;
+            continue;
+        }
+        outer = part;
+        const style = getComputedStyle(part);
+        if (parseFloat(style.borderTopLeftRadius) > 0 && !/^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(style.backgroundColor)) rounded = part;
+    }
+    return rounded || outer;
+}
+
+function cageXUnavailableNotice (column, route) {
+    if (!column || column.querySelector('[data-testid="UserProfileHeader_Items"], [data-testid="UserDescription"]')) return null;
+    const hasTweets = !!column.querySelector('article[data-testid="tweet"]');
     const walker = document.createTreeWalker(column, NodeFilter.SHOW_TEXT);
     let node;
     while ((node = walker.nextNode())) {
         const el = node.parentElement;
-        if (el && !el.closest('article,[data-testid="tweet"],[data-cage-x-unavailable],script,style,[hidden],[aria-hidden="true"]')
-            && (cageXNoticeMatches(node.nodeValue || '') || (el.childNodes.length < 8 && cageXNoticeMatches(el.textContent || '')))) {
+        if (!el || el.closest('[data-cage-x-unavailable],script,style,[hidden],[aria-hidden="true"]')) continue;
+        const tweet = el.closest('article,[data-testid="tweet"]');
+        if (route?.post && /this post|suspended account|learn more/i.test(node.nodeValue || '') &&
+            (!tweet || !tweet.querySelector('[data-testid="User-Name"], [data-testid="tweetText"]'))) {
+            const banner = cageXSuspendedPostBanner(el, column, tweet);
+            if (banner) return banner;
+        }
+        if (!hasTweets && !tweet && (cageXNoticeMatches(node.nodeValue || '') || (el.childNodes.length < 8 && cageXNoticeMatches(el.textContent || '')))) {
             return el;
         }
     }
@@ -5023,6 +5087,7 @@ function initializeTwitter () {
         [data-cage-x-inline]:not(:has(.ex-cage-artist-name,.ex-cage-no-match-button,.ex-cage-results-container .ex-cage-ui-artist-tag,${tptBadge})){display:none}
         [data-cage-x-inline] [data-cage-x-public-source]{display:none!important}
         [data-cage-x-profile-nav]{display:block;margin:0 0 10px;font:600 15px/1.4 TwitterChirp,system-ui,sans-serif}
+        [data-cage-x-suspended-row] .ex-cage-no-match-button:not([data-cage-state="offline"]){display:none}
         [data-cage-x-profile-nav] a{color:#1d9bf0;text-decoration:none}
         [data-cage-x-profile-nav] a:hover,[data-cage-x-profile-nav] a:focus-visible{text-decoration:underline}
     `);
@@ -5057,7 +5122,23 @@ function initializeTwitter () {
         const path = window.location.pathname;
         const route = cageXUnavailableRoute(path);
         const column = route && document.querySelector('[data-testid="primaryColumn"]');
-        const notice = cageXUnavailableNotice(column);
+        const notice = cageXUnavailableNotice(column, route);
+        const suspended = !!(route?.post && notice && cageXSuspendedPostNoticeMatches(cageXNativeNoticeText(notice)));
+        if (unavailable?.suspended && unavailable.path === path && route?.post) {
+            const { row, profileNav } = unavailable;
+            if (suspended) {
+                unavailable.notice = notice;
+                if (profileNav.nextElementSibling !== notice) notice.before(profileNav);
+                if (notice.nextElementSibling !== row) notice.after(row);
+                return true;
+            }
+            // Keep the controls through a transient banner unmount on this URL.
+            if (!notice && (!column || !Array.from(column.querySelectorAll('article[data-testid="tweet"] time')).some(t => t.closest('a')?.pathname === path))) {
+                if (column && !profileNav.isConnected) column.prepend(profileNav);
+                if (column && !row.isConnected) profileNav.after(row);
+                return true;
+            }
+        }
         if (notice && unavailable?.notice === notice && unavailable.path === path && unavailable.row.isConnected
             && (!route.post || unavailable.profileNav?.isConnected)) return true;
         clearUnavailable();
@@ -5065,17 +5146,34 @@ function initializeTwitter () {
         const row = document.createElement('span'); row.dataset.cageXInline = '';
         row.dataset.cageXUnavailable = '';
         const nativeBadge = Array.from(notice.parentElement?.children || []).find(node => node !== notice && (node.matches(tptBadge) || node.querySelector(tptBadge)));
-        (nativeBadge || notice).after(row);
+        (suspended ? notice : nativeBadge || notice).after(row);
         if (route.post) addUnavailablePublicAuthor(row, route);
         const anchor = document.createElement('span'); row.append(anchor);
-        const state = {path, notice, row, anchor, archive:null, archiveAnchor:null, profileNav:null}; unavailable = state;
+        const state = {path, notice, row, anchor, suspended, archive:null, archiveAnchor:null, profileNav:null}; unavailable = state;
         if (route.post) {
             const nav = document.createElement('span'); nav.dataset.cageXProfileNav = ''; nav.dataset.cageXUnavailable = '';
             const profileLink = document.createElement('a'); profileLink.href = route.url;
             profileLink.textContent = 'View @' + route.handle + '’s profile';
-            nav.append(profileLink); notice.before(nav); state.profileNav = nav;
+            nav.append(profileLink);
+            if (suspended) {
+                const plus = document.createElement('button'); plus.type = 'button';
+                plus.className = 'ex-cage-no-match-button'; plus.textContent = '+';
+                plus.title = 'Match and Download All'; plus.setAttribute('aria-label', plus.title);
+                plus.style.marginInlineStart = '8px';
+                plus.addEventListener('click', event => {
+                    if (!event.isTrusted || unavailable !== state || location.pathname !== path || plus.disabled) return;
+                    event.stopPropagation();
+                    const work = startCageMatchAndDownload(route.url, plus);
+                    if (!work) return;
+                    plus.disabled = true;
+                    const done = () => { plus.disabled = false; };
+                    void work.then(done, done);
+                });
+                nav.append(plus); row.dataset.cageXSuspendedRow = '';
+            }
+            notice.before(nav); state.profileNav = nav;
         }
-        const isCurrent = () => unavailable === state && row.isConnected && notice.isConnected && location.pathname === path;
+        const isCurrent = () => unavailable === state && row.isConnected && (state.suspended || notice.isConnected) && location.pathname === path;
         let savedName = '', refreshName;
         void renderCageProfile(anchor, route.url, { classes:'inline', isCurrent,
             onLookup: result => {
@@ -6134,7 +6232,7 @@ function cageInlineProfile (value) {
     let path;
     const get = pattern => p.match(pattern)?.[0];
     if (cageHostIs(h, "x.com") || cageHostIs(h, "twitter.com")) {
-        if (!/^\/(?:i\/user\/\d+|\w{1,15})(?:\/(?:media|with_replies|highlights|articles|likes))?\/?$/.test(p)) return null;
+        if (!/^\/(?:i\/user\/\d+|\w{1,15})(?:\/(?:all|media|with_replies|highlights|articles|likes))?\/?$/.test(p)) return null;
         return cageGenericProfile(url.href);
     }
     if (cageHostIs(h, "pixiv.net")) {
@@ -6230,6 +6328,61 @@ function cageMakePanelDraggable(panel, handle) {
     });
 }
 window.addEventListener("resize", () => { if (cagePagePanel?.isConnected && !cagePagePanel.hidden && !cagePagePanel.querySelector(".is-dragging")) cagePanelPosition(cagePagePanel); });
+let cageArtistSearchDialog;
+function cageOpenArtistSearch (trigger, canAttach, attach) {
+    cageArtistSearchDialog?.close();
+    const dialog = document.createElement('dialog'); dialog.className = 'ex-cage-artist-search';
+    dialog.setAttribute('aria-label', 'Search CAGE artists');
+    const title = document.createElement('strong'); title.textContent = 'Search CAGE artists';
+    const close = document.createElement('button'); close.type = 'button'; close.textContent = 'Close';
+    close.style.float = 'right';
+    const form = document.createElement('form');
+    const input = document.createElement('input'); input.type = 'search'; input.maxLength = 120;
+    input.placeholder = 'Artist name'; input.setAttribute('aria-label', 'Artist name');
+    const submit = document.createElement('button'); submit.textContent = 'Search';
+    const status = document.createElement('div'); status.setAttribute('role', 'status');
+    const list = document.createElement('div'); list.className = 'ex-cage-artist-search-results';
+    form.append(input, submit); dialog.append(title, close, form, status, list); document.body.append(dialog);
+    cageArtistSearchDialog = dialog;
+    let timer, serial = 0;
+    const active = () => dialog.open && cageArtistSearchDialog === dialog && canAttach();
+    async function search () {
+        const id = ++serial, query = input.value.trim();
+        list.replaceChildren(); status.textContent = query ? 'Searching CAGE…' : '';
+        if (!query || !active()) return;
+        try {
+            const response = await sendCageAction('artist/find-by-name', { query }, 10000);
+            if (id !== serial || !active()) return;
+            const rows = Array.isArray(response?.artists) ? response.artists : [];
+            status.textContent = rows.length ? 'Select an artist to add this account.' : 'No artists found.';
+            for (const artist of rows) {
+                if (typeof artist?.id !== 'string' || typeof artist.name !== 'string') continue;
+                const item = document.createElement('button'); item.type = 'button';
+                item.textContent = `${artist.name}${artist.accounts ? ` (${artist.accounts})` : ''}`;
+                item.addEventListener('click', event => {
+                    if (!event.isTrusted || !active() || id !== serial) return;
+                    dialog.close(); void attach(artist);
+                });
+                list.append(item);
+            }
+        } catch (error) {
+            if (id === serial && active()) status.textContent = `Search failed: ${error.message}`;
+        }
+    }
+    input.addEventListener('input', event => {
+        if (!event.isTrusted) return;
+        ++serial; clearTimeout(timer); list.replaceChildren(); status.textContent = '';
+        if (input.value.trim()) timer = setTimeout(search, 250);
+    });
+    form.addEventListener('submit', event => { event.preventDefault(); if (event.isTrusted) { clearTimeout(timer); void search(); } });
+    close.addEventListener('click', event => { if (event.isTrusted) dialog.close(); });
+    dialog.addEventListener('close', () => {
+        clearTimeout(timer); ++serial; dialog.remove();
+        if (cageArtistSearchDialog === dialog) { cageArtistSearchDialog = undefined; if (trigger.isConnected && !trigger.disabled) trigger.focus(); }
+    }, { once: true });
+    dialog.showModal(); input.focus();
+}
+
 function cageMountRecentArtists (profileUrl, container) {
     const link = cageUrlCandidates(profileUrl)[0];
     if (!link) return;
@@ -6238,6 +6391,8 @@ function cageMountRecentArtists (profileUrl, container) {
     select.setAttribute("aria-label", "Add to recent artists");
     select.append(new Option("Add to recent artists", "", true, true));
     select.options[0].disabled = true;
+    const searchValue = "__cage_search_artist__";
+    select.append(new Option("Search CAGE artists…", searchValue));
     const status = document.createElement("div");
     status.className = "ex-cage-recent-status";
     status.setAttribute("role", "status");
@@ -6245,9 +6400,10 @@ function cageMountRecentArtists (profileUrl, container) {
     const key = getCageProfileUrlKey(link);
     let owned, working = false, signature = "", updateId = 0;
     let options = new Map();
+    const canAttach = () => container.isConnected && !container.hidden && cageRecentPanel === panel && owned === false && !working;
     const updateControls = () => {
         select.hidden = owned === true;
-        select.disabled = working || owned !== false || !options.size;
+        select.disabled = working || owned !== false;
         container.hidden = container.dataset.dismissed === "true"
             || (container.classList.contains("ex-cage-recent-only") && owned === true);
         if (!container.hidden && !container.querySelector(".is-dragging")) cagePanelPosition(container);
@@ -6262,29 +6418,25 @@ function cageMountRecentArtists (profileUrl, container) {
                 if (id !== updateId || !container.isConnected || cageRecentPanel !== panel) return;
                 owned = result === null ? undefined : result.artist_accounts.length > 0;
             }
-            const next = JSON.stringify(cageRecentArtists);
+            const next = JSON.stringify(cageRecentArtists.map(({ id, name, accounts }) => [id, name, accounts]));
             if (signature !== next || !select.options.length) {
                 signature = next;
                 options = new Map(cageRecentArtists.map(artist => [artist.id, artist]));
                 const placeholder = new Option("Add to recent artists", "", true, true);
                 placeholder.disabled = true;
                 select.replaceChildren(placeholder, ...[...options.values()].map(artist => new Option(
-                    `${artist.name}${artist.accounts ? ` (${artist.accounts})` : ""}${Array.isArray(artist.activity) && artist.activity.length ? ` · ${artist.activity.join(", ")}` : ""}`, artist.id,
-                )));
+                    `${artist.name}${artist.accounts ? ` (${artist.accounts})` : ""}`, artist.id,
+                )), new Option("Search CAGE artists…", searchValue));
             }
             select.title = owned === undefined ? "Waiting for CAGE connection"
-                : !options.size ? "No recently active artists in CAGE" : "Select an artist to add this account immediately";
+                : !options.size ? "No recent artists. Search CAGE artists is still available." : "Select an artist to add this account immediately";
             updateControls();
         },
     };
     cageRecentPanel = panel;
     updateControls();
-    select.addEventListener("change", async event => {
-        if (!event.isTrusted || working || select.disabled || container.hidden || cageRecentPanel !== panel) return;
-        event.stopPropagation();
-        const artist = options.get(select.value);
-        select.value = "";
-        if (!artist || !cageRecentArtists.some(item => item.id === artist.id && item.name === artist.name)) return;
+    async function attach(artist) {
+        if (!artist || !canAttach()) return;
         if (cageProfileActions.has(key) || cageRecentAttachments.has(key)) {
             status.textContent = "CAGE is already working on this account.";
             return;
@@ -6309,7 +6461,19 @@ function cageMountRecentArtists (profileUrl, container) {
             working = false;
             updateControls();
         }
+    }
+    select.addEventListener('change', event => {
+        if (!event.isTrusted || !canAttach()) return;
+        event.stopPropagation();
+        const value = select.value;
+        select.value = '';
+        if (value === searchValue) cageOpenArtistSearch(select, canAttach, attach);
+        else {
+            const artist = options.get(value);
+            if (artist && cageRecentArtists.some(item => item.id === artist.id && item.name === artist.name)) void attach(artist);
+        }
     });
+    select.addEventListener('pointerdown', () => { void cageReadRecent(); });
     cageStartSync();
     void panel.update();
 }
@@ -6362,6 +6526,7 @@ function cageWatchPageProfile (inline = false) {
     const update = () => {
         if (location.href === href) return;
         href = location.href;
+        cageArtistSearchDialog?.close();
         const profile = inline ? cageInlineProfile(href) : cageGenericProfile(href);
         if (!profile) {
             cagePagePanel?.remove();
@@ -6390,6 +6555,13 @@ function cageInitStyles () {
         .ex-cage-panel-drag { cursor:grab; touch-action:none; user-select:none; }
         .ex-cage-panel-drag.is-dragging { cursor:grabbing; }
         .ex-cage-panel-close { position:absolute; top:4px; right:5px; font-size:19px; line-height:20px; cursor:pointer; }
+        .ex-cage-artist-search { box-sizing:border-box; width:min(390px,92vw); max-height:75vh; overflow:auto; padding:16px; border:1px solid #777; border-radius:12px; background:#26262a; color:#eee; font:14px/1.4 system-ui,sans-serif; }
+        .ex-cage-artist-search form { display:flex; gap:6px; margin:10px 0; }
+        .ex-cage-artist-search input { flex:1; min-width:0; }
+        .ex-cage-artist-search input,.ex-cage-artist-search button { color:inherit; background:#38383e; border:1px solid #777; border-radius:6px; padding:5px 8px; font:inherit; }
+        .ex-cage-artist-search button { cursor:pointer; }
+        .ex-cage-artist-search-results { display:grid; gap:5px; margin-top:6px; }
+        .ex-cage-artist-search-results button { text-align:start; overflow-wrap:anywhere; }
         .ex-cage-recent-artists { display:block; width:100%; max-width:min(310px,80vw); margin:4px 0 2px;
             padding:3px 6px; color:CanvasText; background:Canvas; border:1px solid #777; border-radius:4px; font:inherit; }
         .ex-cage-recent-artists[hidden] { display:none !important; }
