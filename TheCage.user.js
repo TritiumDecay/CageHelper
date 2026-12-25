@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         Cage Helper
 // @author       Tritium Decay
-// @version      4.4.1
+// @version      4.4.2
 // @homepageURL  https://github.com/TritiumDecay/CageHelper
 // @updateURL    https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.js
 // @downloadURL  https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.js
@@ -827,7 +827,7 @@ const TOOLTIP_CSS = /* CSS */`
  */
 
 /** @type {TooltipConstructor} */
-const addTooltip = (target, contentProvider) => {
+const addTooltip = (target, contentProvider, { preferAbove = false } = {}) => {
     let timer, tooltip, controller;
     const cancel = () => clearTimeout(timer);
     const hide = () => {
@@ -853,7 +853,11 @@ const addTooltip = (target, contentProvider) => {
             const rect = target.getBoundingClientRect();
             if (rect.bottom < 0 || rect.top > innerHeight) { hide(); return; }
             const box = element.getBoundingClientRect();
-            const above = rect.bottom + box.height + 4 > innerHeight && rect.top > innerHeight - rect.bottom;
+            const roomAbove = rect.top - 8;
+            const roomBelow = innerHeight - rect.bottom - 8;
+            const above = preferAbove
+                ? box.height <= roomAbove || (box.height > roomBelow && roomAbove > roomBelow)
+                : rect.bottom + box.height + 4 > innerHeight && rect.top > innerHeight - rect.bottom;
             element.style.left = `${Math.max(6, Math.min(rect.left, innerWidth - box.width - 6))}px`;
             element.style.top = `${Math.max(4, above ? rect.top - box.height - 4 : rect.bottom + 4)}px`;
         };
@@ -3918,7 +3922,7 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
             repaintPopup();
             void cageRefreshArtistOnHover(artistName).catch(error =>
                 console.warn("[Cage Helper] Artist details refresh failed", error));
-        });
+        }, { preferAbove: true });
 
         $cageContainer.append($artistTag);
     }
