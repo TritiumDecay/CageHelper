@@ -2,10 +2,10 @@
 // ==UserScript==
 // @name         Cage Helper
 // @author       Tritium Decay
-// @version      4.4.13
+// @version      4.4.14
 // @homepageURL  https://github.com/TritiumDecay/CageHelper
-// @updateURL    https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.js
-// @downloadURL  https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.js
+// @updateURL    https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.user.js
+// @downloadURL  https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.user.js
 // @match        http://*/*
 // @match        https://*/*
 // @description  Allows you to see the status of The Cage from your browser.
