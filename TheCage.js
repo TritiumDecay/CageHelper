@@ -2,7 +2,10 @@
 // ==UserScript==
 // @name         Cage Helper
 // @author       Tritium Decay
-// @version      4.2.2
+// @version      4.4.0
+// @homepageURL  https://github.com/TritiumDecay/CageHelper
+// @updateURL    https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.js
+// @downloadURL  https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.js
 // @match        http://*/*
 // @match        https://*/*
 // @description  Allows you to see the status of The Cage from your browser.
@@ -48,13 +51,7 @@
 // @require      https://cdnjs.cloudflare.com/ajax/libs/jquery/3.2.1/jquery.min.js
 // @require      https://cdnjs.cloudflare.com/ajax/libs/psl/1.9.0/psl.min.js
 // @require      https://raw.githubusercontent.com/rafaelw/mutation-summary/421110f84178aa9e4098b38df83f727e5aea3d97/src/mutation-summary.js
-// @require      https://cdn.jsdelivr.net/npm/@floating-ui/core@1.0.3/dist/floating-ui.core.umd.min.js
-// @require      https://cdn.jsdelivr.net/npm/@floating-ui/dom@1.0.8/dist/floating-ui.dom.umd.min.js
 // @require      https://cdnjs.cloudflare.com/ajax/libs/underscore.js/1.9.1/underscore.js
-// @require      https://github.com/evazion/translate-pixiv-tags/raw/lib-20221207/lib/tooltip.js
-// @require      https://github.com/evazion/translate-pixiv-tags/raw/lib-20250707/lib/jquery-gm-shim.js
-// @resource     danbooru_icon https://github.com/evazion/translate-pixiv-tags/raw/resource-20190903/resource/danbooru-icon.ico
-// @resource     settings_icon https://github.com/evazion/translate-pixiv-tags/raw/resource-20190903/resource/settings-icon.svg
 // @resource     globe_icon https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/svgs/solid/globe.svg
 // @resource     sound_icon https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/svgs/solid/volume-high.svg
 // @connect      *
@@ -65,10 +62,15 @@
 // @noframes
 // ==/UserScript==
 
+/* Portions adapted from Translate Pixiv Tags, distributed under the MIT License.
+ * Retain its original copyright and permission notice when redistributing.
+ * Upstream notice: https://github.com/evazion/translate-pixiv-tags/blob/master/LICENSE.md
+ */
+
 /* spell-checker: enable */
 // cSpell:ignoreRegExp [-\.#]\w+
 
-/* globals MutationSummary _ GM_jQuery_setup tooltipGenerator psl */
+/* globals MutationSummary _ psl */
 
 // @ts-expect-error - it has no exports or import but types are get correctly
 /** @typedef {import("./node_modules/mutation-summary/src/mutation-summary")} */
@@ -129,6 +131,11 @@ const SETTINGS_SCHEMA = /** @type {const} */([
         descr: "Print debug messages in console",
         type: "boolean",
     }, {
+        name: "show_background_cage_requests",
+        defValue: false,
+        descr: "Show notices for automatic CAGE lookups and sync requests",
+        type: "boolean",
+    }, {
         name: "display_network_errors",
         defValue: true,
         descr: "Display a message when a request error occurs",
@@ -154,7 +161,7 @@ const SETTINGS = {
     isValid (settingName, value) {
         const setting = SETTINGS_SCHEMA.find((s) => s.name === settingName);
         if (!setting) {
-            console.error(`[TPT]: No setting ${settingName}`);
+            console.error(`[Cage Helper]: No setting ${settingName}`);
             return false;
         }
         switch (setting.type) {
@@ -164,7 +171,7 @@ const SETTINGS = {
             case "text": return typeof value === "string" && value.trim().length > 0;
             default:
                 // @ts-expect-error - here `type` is `never`
-                console.error(`[TPT]: Unsupported type ${setting.type}`);
+                console.error(`[Cage Helper]: Unsupported type ${setting.type}`);
                 return false;
         }
     },
@@ -176,7 +183,7 @@ const SETTINGS = {
     get (settingName) {
         const setting = SETTINGS_SCHEMA.find((s) => s.name === settingName);
         if (!setting) {
-            console.error(`[TPT]: No setting ${settingName}`);
+            console.error(`[Cage Helper]: No setting ${settingName}`);
             return /** @type {never} */ (null);
         }
         const value = GM_getValue(settingName);
@@ -194,14 +201,14 @@ const SETTINGS = {
     set (settingName, value) {
         const setting = SETTINGS_SCHEMA.find((s) => s.name === settingName);
         if (!setting) {
-            console.error(`[TPT]: No setting ${settingName}`);
+            console.error(`[Cage Helper]: No setting ${settingName}`);
             return null;
         }
         if (this.isValid(settingName, value)) {
             GM_setValue(settingName, value);
             return true;
         }
-        console.warn(`[TPT]: Invalid value ${String(value)} for ${settingName}`);
+        console.warn(`[Cage Helper]: Invalid value ${String(value)} for ${settingName}`);
         return false;
     },
 };
@@ -368,7 +375,9 @@ const PROGRAM_CSS = /* CSS */`
 .ex-artist-tag::before {
     content: "";
     display: inline-block;
-    background-image: url(${getResourceUrl("danbooru_icon", true)});
+    background-image: none;
+    content: "◇";
+    line-height: 1;
     background-repeat: no-repeat;
     background-size: 0.8em;
     width: 0.8em;
@@ -598,6 +607,20 @@ const PROGRAM_CSS = /* CSS */`
     cursor: help;
 }
 
+button.ex-cage-account-asterisk.ex-cage-unsorted-plus {
+    appearance: none;
+    border: 0;
+    margin: 0;
+    line-height: inherit;
+    vertical-align: baseline;
+    cursor: pointer;
+}
+
+button.ex-cage-account-asterisk.ex-cage-unsorted-plus:disabled {
+    cursor: progress;
+    opacity: 1;
+}
+
 .ex-cage-no-match {
     display: inline-block;
 }
@@ -619,6 +642,15 @@ const PROGRAM_CSS = /* CSS */`
     transition: opacity 0.2s;
 }
 
+    .ex-cage-notice {
+        position:fixed; z-index:2147483647; box-sizing:border-box; max-width:min(300px, calc(100vw - 16px));
+        padding:6px 9px; background:#24242b; color:#fff; border:1px solid #777; border-radius:8px;
+        box-shadow:0 3px 12px #0005; font:12px/1.35 system-ui,sans-serif; text-align:start;
+        overflow-wrap:anywhere; pointer-events:none; opacity:1; transition:opacity .2s ease;
+    }
+    .ex-cage-notice[data-kind="error"] { border-color:#dc8c86; }
+    .ex-cage-notice.is-fading { opacity:0; }
+    @media (prefers-reduced-motion:reduce) { .ex-cage-notice { transition:none; } }
 .ex-cage-no-match-button:hover {
     opacity: 0.8;
 }
@@ -682,6 +714,11 @@ const PROGRAM_CSS = /* CSS */`
     .ex-cage-account-asterisk {
         background: rgba(255, 255, 255, 0.35);
         box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.6);
+    }
+
+    button.ex-cage-account-asterisk.ex-cage-unsorted-plus {
+        background: #fff;
+        color: #222;
     }
 
     .ex-cage-status-ripping { color: #52c41a; }
@@ -790,14 +827,58 @@ const TOOLTIP_CSS = /* CSS */`
  */
 
 /** @type {TooltipConstructor} */
-const addTooltip = tooltipGenerator({
-    showDelay: 500,
-    hideDelay: 250,
-    interactive: true,
-    className: "ex-tip",
-    containerName: "ex-tips",
-});
-
+const addTooltip = (target, contentProvider) => {
+    let timer, tooltip, controller;
+    const cancel = () => clearTimeout(timer);
+    const hide = () => {
+        cancel();
+        controller?.abort();
+        tooltip?.remove();
+        tooltip = undefined;
+    };
+    const scheduleHide = () => { cancel(); timer = setTimeout(hide, 250); };
+    const show = () => {
+        if (tooltip || !target.isConnected) return;
+        const element = document.createElement("div");
+        tooltip = element;
+        element.className = "ex-tip";
+        element.style.cssText = "position:fixed;z-index:3000000;max-width:calc(100vw - 12px);";
+        const content = document.createElement("div");
+        element.append(content);
+        document.body.append(element);
+        controller = new AbortController();
+        const opts = {signal: controller.signal};
+        const place = () => {
+            if (!target.isConnected) { hide(); return; }
+            const rect = target.getBoundingClientRect();
+            if (rect.bottom < 0 || rect.top > innerHeight) { hide(); return; }
+            const box = element.getBoundingClientRect();
+            const above = rect.bottom + box.height + 4 > innerHeight && rect.top > innerHeight - rect.bottom;
+            element.style.left = `${Math.max(6, Math.min(rect.left, innerWidth - box.width - 6))}px`;
+            element.style.top = `${Math.max(4, above ? rect.top - box.height - 4 : rect.bottom + 4)}px`;
+        };
+        element.addEventListener("pointerenter", cancel, opts);
+        element.addEventListener("pointerleave", scheduleHide, opts);
+        element.addEventListener("focusin", cancel, opts);
+        element.addEventListener("focusout", e => { if (!element.contains(e.relatedTarget)) scheduleHide(); }, opts);
+        window.addEventListener("scroll", place, { ...opts, capture: true });
+        window.addEventListener("resize", place, opts);
+        window.addEventListener("keydown", e => { if (e.key === "Escape") hide(); }, opts);
+        const observer = new ResizeObserver(place);
+        observer.observe(content);
+        controller.signal.addEventListener("abort", () => observer.disconnect(), { once: true });
+        try {
+            Promise.resolve(contentProvider({tooltip: element, content, target, hide}))
+                .then(() => { if (tooltip === element) place(); }).catch(error => { console.warn("[Cage Helper] Tooltip failed", error); hide(); });
+            place();
+        } catch (error) { console.warn("[Cage Helper] Tooltip failed", error); hide(); }
+    };
+    const scheduleShow = () => { cancel(); if (!tooltip) timer = setTimeout(show, 500); };
+    target.addEventListener("pointerenter", scheduleShow);
+    target.addEventListener("pointerleave", scheduleHide);
+    target.addEventListener("focus", scheduleShow);
+    target.addEventListener("blur", e => { if (!tooltip?.contains(e.relatedTarget)) scheduleHide(); });
+};
 /** @type {{expires_in:number} | {}} */
 const CACHE_PARAM = (CACHE_LIFETIME ? { expires_in: CACHE_LIFETIME } : {});
 // Setting this to the maximum since batches could return more than the amount being queried
@@ -1062,7 +1143,7 @@ const NETWORK_REQUEST_DICT = {
     },
 };
 
-const debuglog = DEBUG ? console.log.bind(console, "[TPT]:") : () => {};
+const debuglog = DEBUG ? console.log.bind(console, "[Cage Helper]:") : () => {};
 
 /** @param {object[]} args */
 function memoizeKey (...args) {
@@ -1693,19 +1774,19 @@ function tooManyNetworkErrors (domain, logError = false) {
     const data = networkErrors[domain] ?? (networkErrors[domain] = { error: 0 });
 
     if (logError) {
-        console.log("[TPT]: Total errors:", data.error);
+        console.log("[Cage Helper]: Total errors:", data.error);
         data.error += 1;
     }
     if (data.error < MAX_NETWORK_ERRORS) return false;
     if (logError) {
         if (data.error === MAX_NETWORK_ERRORS) {
             setTimeout(() => {
-                console.log("[TPT]: Errors reset");
+                console.log("[Cage Helper]: Errors reset");
                 data.error = 0;
             }, RETRY_REQUEST_INTERVAL);
         }
         console.error(
-            "[TPT]: Maximum number of errors exceeded",
+            "[Cage Helper]: Maximum number of errors exceeded",
             MAX_NETWORK_ERRORS,
             "for",
             domain,
@@ -1839,12 +1920,24 @@ async function makeRequest (method, url, data) {
     for (let i = 0; i < MAX_NETWORK_RETRIES; i++) {
         try {
             // eslint-disable-next-line no-await-in-loop
-            const resp = await $.ajax(url, {
-                dataType: "json",
-                data,
-                method,
-                // Do not use the failed and cached first try
-                cache: i === 0,
+            const resp = await new Promise((resolve, reject) => {
+                const post = method === "post";
+                const encoded = $.param(data);
+                GM_xmlhttpRequest({
+                    method: post ? "POST" : "GET",
+                    url: post ? url : `${url}${url.includes("?") ? "&" : "?"}${encoded}`,
+                    ...(post ? { data: encoded, headers: { "Content-Type": "application/x-www-form-urlencoded" } } : {}),
+                    nocache: i !== 0,
+                    timeout: 10000,
+                    onload: response => {
+                        if (response.status < 200 || response.status >= 300) { reject(response); return; }
+                        try { resolve(JSON.parse(response.responseText)); }
+                        catch { reject({ status: response.status, statusText: "Invalid JSON" }); }
+                    },
+                    onerror: () => reject({ status: 0, statusText: "NetworkError" }),
+                    ontimeout: () => reject({ status: 0, statusText: "Timeout" }),
+                    onabort: () => reject({ status: 0, statusText: "Aborted" }),
+                });
             });
             showMessage("");
             return resp;
@@ -1852,7 +1945,7 @@ async function makeRequest (method, url, data) {
             tooManyNetworkErrors(domain, true);
             ({ status, statusText } = /** @type {XMLHttpRequest} */(error));
             console.error(
-                "[TPT]: Failed try #",
+                "[Cage Helper]: Failed try #",
                 i + 1,
                 "\nURL:",
                 url,
@@ -2072,7 +2165,7 @@ const NORMALIZE_PROFILE_URL = {
 function normalizeProfileURL (profileUrl) {
     const { url, error } = normalizeURL(profileUrl.toLowerCase(), NORMALIZE_PROFILE_URL);
     if (error) {
-        console.error("[TPT]:", error);
+        console.error("[Cage Helper]:", error);
     }
     return url;
 }
@@ -2827,7 +2920,7 @@ const NORMALIZE_SOURCE_URL = {
 function normalizeSourceURL (sourceUrl) {
     const { url, error } = normalizeURL(sourceUrl, NORMALIZE_SOURCE_URL);
     if (error && !error.startsWith("Unsupported domain:")) {
-        console.warn("[TPT]:", error);
+        console.warn("[Cage Helper]:", error);
     }
     return url;
 }
@@ -2982,7 +3075,24 @@ function clearCageCache (key) {
  * @param {Record<string, any>} payload
  * @returns {Promise<any>}
  */
-function requestCage (payload) {
+function requestCage (payload, anchor, label) {
+    if (!label && SETTINGS.get("show_background_cage_requests") && !document.hidden) {
+        anchor = document.querySelector(".ex-cage-page-panel:not([hidden])") || undefined;
+        label = payload.endpoint === "/artist/recent" ? "Sync recent artists" : payload.endpoint === "/categories" ? "Load artist categories"
+            : payload.names ? `Refresh ${payload.names.length} artist records` : payload.urls ? `Check ${payload.urls.length} profile URLs`
+            : payload.name ? `Look up ${payload.name}` : payload.url ? "Look up profile" : "Sync with CAGE";
+    }
+    if (!label) return sendCageRequest(payload);
+    const update = showMessage(`Sending: ${label}`, anchor, "pending", 3600);
+    return sendCageRequest(payload).then(result => {
+        update(`CAGE replied: ${label}`, "success");
+        return result;
+    }, error => {
+        update(`Not confirmed: ${label}. ${String(error.message || error).slice(0, 120)}`, "error", 4300);
+        throw error;
+    });
+}
+function sendCageRequest (payload) {
     const endpoint = payload.endpoint || "/search";
     const method = payload.method || "POST";
     const base = cageHttpUrl(CAGE_API_URL);
@@ -3023,7 +3133,49 @@ function requestCage (payload) {
  * @param {Record<string, any>} payload
  * @returns {Promise<any>}
  */
-function requestCageAction (path, payload, timeout = 10_000) {
+const cageActionLabels = {
+    "artist/toggle-favourite": p => p.favourite ? "Mark favourite" : "Remove favourite",
+    "artist/update-category": p => `Set category: ${p.category}`,
+    "artist/creation-category": p => `Set category: ${p.category ?? "None"}`,
+    "artist/search-create": () => "Match and Download All",
+    "account/search-create": () => "Match and Download All",
+    "account/add-unsorted": () => "Download as Unsorted",
+    "artist/attach-account": () => "Add to recent artist",
+    "artist/refresh-danbooru": () => "Refresh Danbooru",
+    "account/convert-to-artist": () => "Convert to artist",
+    "account/rip": p => p.rip ? "Enable downloads" : "Disable downloads",
+    "account/rip-now": () => "Download now",
+    "show-account": () => "Show account in CAGE",
+    "show-artist": () => "Show artist in CAGE",
+};
+async function requestCageAction (path, payload, timeout = 10_000, anchor, label) {
+    const action = label || (cageActionLabels[path]?.(payload) ?? path);
+    const profile = cageHttpUrl(payload.link || payload.softlink || payload.hardlink || "");
+    const target = payload.name || payload.artist_name || payload.uid || (profile ? `${profile.hostname}${profile.pathname}` : "");
+    const text = target ? `${action} · ${String(target).slice(0, 100)}` : action;
+    const update = showMessage(`Sending: ${text}`, anchor, "pending", 3600);
+    try {
+        const response = await sendCageAction(path, payload, timeout);
+        if (response?.ok === false || response?.error) throw new Error(response?.error || "CAGE rejected the request");
+        const writing = !path.startsWith("show-");
+        if (writing) {
+            let patch;
+            if (path === "artist/toggle-favourite" && typeof response?.favourite === "boolean") patch = {name: payload.name, favourite: response.favourite};
+            if (path === "artist/update-category" && response?.ok === true) patch = {name: payload.name, category: response.category ?? null};
+            cageAnnounceMatch(patch, false);
+        }
+        const detail = response?.status === "no_new_artist" ? "Existing category unchanged"
+            : response?.status === "pending" ? "Saved for the new artist"
+            : path === "artist/attach-account" && response?.ok === true ? (response.download_enabled ? "Added and set to download" : "Added; automatic download not enabled")
+            : "CAGE accepted";
+        update(`${detail}: ${text}`, "success");
+        return response;
+    } catch (error) {
+        update(`Not confirmed: ${text}. ${String(error.message || error).slice(0, 120)}`, "error", 4300);
+        throw error;
+    }
+}
+function sendCageAction (path, payload, timeout) {
     const cleanPath = String(path || "").replace(/^\/+/, "");
     const base = cageHttpUrl(CAGE_API_URL);
     if (!base || base.search || base.hash) return Promise.reject(new Error("Invalid CAGE API URL"));
@@ -3091,7 +3243,7 @@ function cageValidResult (result) {
     return Array.isArray(result?.artist_accounts) && Array.isArray(result?.unsorted_accounts);
 }
 
-async function findCageByUrl (profileUrl, fresh = false) {
+async function findCageByUrl (profileUrl, fresh = false, anchor) {
     const urls = cageUrlCandidates(profileUrl);
     if (!urls.length) return null;
     const cacheKey = `url:${getCageProfileUrlKey(profileUrl)}`;
@@ -3104,10 +3256,10 @@ async function findCageByUrl (profileUrl, fresh = false) {
         try {
             let result;
             if (urls.length === 1) {
-                result = await requestCage({ url: urls[0] });
+                result = await requestCage({ url: urls[0] }, anchor, anchor ? "Look up this profile" : undefined);
                 if (!cageValidResult(result)) throw new Error("Invalid CAGE lookup response");
             } else {
-                const response = await requestCage({ urls });
+                const response = await requestCage({ urls }, anchor, anchor ? "Look up this profile" : undefined);
                 const entries = urls.map(url => response?.results?.by_url?.[url]);
                 if (!entries.every(cageValidResult)) throw new Error("Invalid CAGE batch lookup response");
                 result = {
@@ -3151,7 +3303,7 @@ async function findCageByName (artistName) {
         }
         return results;
     } catch (error) {
-        console.error("[TPT]: CAGE name lookup failed", error);
+        console.error("[Cage Helper]: CAGE name lookup failed", error);
         return null;
     }
 }
@@ -3188,14 +3340,14 @@ function getCageRipToggleIcon (account) {
  * @param {CageAccount} account
  * @param {boolean} rip
  */
-async function setCageAccountRipStatus (account, rip) {
+async function setCageAccountRipStatus (account, rip, anchor) {
     return requestCageAction("account/rip", {
         site: account?.site ?? null,
         uid: account?.uid ?? null,
         hardlink: account?.hardlink ?? null,
         softlink: account?.softlink ?? null,
         rip: Boolean(rip),
-    });
+    }, undefined, anchor);
 }
 
 /** Get contrasting text color for button (inverted/monochrome) */
@@ -3303,17 +3455,17 @@ function rematchCageResult (profileUrl, $targetElement, $elementToReplace) {
         if (normalizedUrl) {
             const cacheKey = `url:${normalizedUrl}`;
             clearCageCache(cacheKey);
-            console.log("[TPT]: Cleared cache for:", cacheKey);
+            console.log("[Cage Helper]: Cleared cache for:", cacheKey);
         }
 
-        console.log("[TPT]: Fetching fresh results for:", profileUrl);
+        console.log("[Cage Helper]: Fetching fresh results for:", profileUrl);
         return findCageByUrl(profileUrl).then(results => {
             const $activeRefreshes = $(".ex-cage-temp-refresh").filter((_, el) => $(el).attr("data-profile-url") === profileKey);
             if (results && (results.artist_accounts?.length > 0 || results.unsorted_accounts?.length > 0) && $activeRefreshes.length > 0) {
                 replaceAllProfileUrlPlaceholdersWithMatches(profileUrl, results, {});
                 cageAnnounceMatch();
             }
-        }).catch(error => console.error("[TPT]: Rematch failed", error));
+        }).catch(error => console.error("[Cage Helper]: Rematch failed", error));
     };
 
     setTimeout(doRematch, 2000);
@@ -3340,7 +3492,7 @@ function rematchCageResult (profileUrl, $targetElement, $elementToReplace) {
 async function replaceTempRefreshWithMatches ($tempRefresh, results, options) {
     if (!$tempRefresh || $tempRefresh.length === 0) return;
 
-    console.log("[TPT]: Replacing temp refresh with matches:", results);
+    console.log("[Cage Helper]: Replacing temp refresh with matches:", results);
 
     const refreshElements = $tempRefresh.toArray();
     for (const refreshElement of refreshElements) {
@@ -3466,16 +3618,16 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
         let accounts = artistMatches[artistName];
         const full = await findCageByName(artistName);
         const fullArtists = full?.artists || [];
-        const matchedArtist = fullArtists.find((artist) =>
+        let matchedArtist = fullArtists.find((artist) =>
             (artist?.name || "").toLowerCase() === artistName.toLowerCase()
-        ) || fullArtists[0];
+        ) || {name: artistName};
 
         if (matchedArtist?.accounts?.length) {
             accounts = matchedArtist.accounts;
         }
         accounts = dedupeCageAccounts(accounts);
 
-        const artistStatusClass = getCageArtistStatusClass(accounts);
+        let artistStatusClass = getCageArtistStatusClass(accounts);
         const nameFormat = SETTINGS.get("artist_name_format");
         const getArtistNameHtml = () => {
             const displayName = nameFormat === "short" ? "✓" : _.escape(artistName);
@@ -3490,9 +3642,28 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
         $artistTag.find(".ex-cage-artist-name").html(getArtistNameHtml());
 
         const $artistNameSpan = $artistTag.find(".ex-cage-artist-name")[0];
+        let repaintPopup;
+        let signature = JSON.stringify([matchedArtist, accounts]);
+        cageStartSync();
+        cageArtistViews.set($artistNameSpan, {name: artistName, apply(record, patch) {
+            const next = patch ? {...matchedArtist, ...record} : record;
+            const nextAccounts = patch || !Array.isArray(next.accounts) ? accounts : dedupeCageAccounts(next.accounts);
+            const digest = JSON.stringify([next, nextAccounts]);
+            if (digest === signature) { repaintPopup?.(); return; }
+            signature = digest;
+            matchedArtist = next;
+            accounts = nextAccounts;
+            $artistNameSpan.classList.remove(artistStatusClass);
+            artistStatusClass = getCageArtistStatusClass(accounts);
+            $artistNameSpan.classList.add(artistStatusClass);
+            $artistTag.find(".ex-cage-artist-name").html(getArtistNameHtml());
+            repaintPopup?.();
+        }});
         addTooltip($artistNameSpan, (tip) => {
             tip.content.textContent = "";
+            void cageRefreshArtistOnHover(artistName);
             const renderArtistPopup = () => {
+                const displayedAccounts = accounts;
                 const currentCategory = matchedArtist?.category || null;
                 const displayCategory = currentCategory ? String(currentCategory).toLowerCase() : "none";
                 const isFavourite = Boolean(matchedArtist?.favourite);
@@ -3527,7 +3698,7 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                             </span>
                         </div>
                         <ul>
-                            ${accounts.map((acc, index) => createAccountRipToggleHtml(acc, index)).join("")}
+                            ${displayedAccounts.map((acc, index) => createAccountRipToggleHtml(acc, index)).join("")}
                         </ul>
                         ${buttonsHtml}
                     </div>
@@ -3552,7 +3723,7 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                         const response = await requestCageAction("artist/toggle-favourite", {
                             name: artistName,
                             favourite: nextFavourite,
-                        });
+                        }, undefined, button);
                         if (matchedArtist) matchedArtist.favourite = Boolean(response?.favourite);
                         clearCageCache(`name:${artistName.toLowerCase()}`);
 
@@ -3569,10 +3740,11 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                             $titleActions.html(`<button class="ex-cage-artist-popup-favourite ${matchedArtist?.favourite ? "is-favourite" : ""}" data-action="toggle-favourite" title="${matchedArtist?.favourite ? "Remove favourite" : "Mark favourite"}">${matchedArtist?.favourite ? "♥" : "♡"}</button>${categoryHtml}<span class="ex-cage-popup-settings-icon" title="Settings">⚙</span>`);
                         }
                     } catch (error) {
-                        console.error("[TPT]: Favourite update failed", error);
-                        if (DISPLAY_NETWORK_ERRORS) showMessage("Favourite update failed");
+                        console.error("[Cage Helper]: Favourite update failed", error);
+
                     } finally {
                         button.disabled = false;
+                        repaintPopup?.();
                     }
                 });
 
@@ -3581,7 +3753,7 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                     event.stopPropagation();
 
                     try {
-                        const categoriesResponse = await requestCage({ endpoint: "/categories", method: "GET" });
+                        const categoriesResponse = await requestCage({ endpoint: "/categories", method: "GET" }, event.currentTarget, "Load artist categories");
                         const categories = categoriesResponse?.categories || [];
 
                         const $dropdown = $(
@@ -3600,7 +3772,7 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                                 await requestCageAction("artist/update-category", {
                                     name: artistName,
                                     category: newCategory,
-                                });
+                                }, undefined, $dropdown[0]);
 
                                 const updatedCategory = newCategory === "None" ? null : newCategory;
                                 if (matchedArtist) matchedArtist.category = updatedCategory;
@@ -3609,8 +3781,8 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                                 tip.content.textContent = "";
                                 tip.content.appendChild(renderArtistPopup()[0]);
                             } catch (error) {
-                                console.error("[TPT]: Category update failed", error);
-                                if (DISPLAY_NETWORK_ERRORS) showMessage("Category update failed");
+                                console.error("[Cage Helper]: Category update failed", error);
+
                                 tip.content.textContent = "";
                                 tip.content.appendChild(renderArtistPopup()[0]);
                             }
@@ -3621,8 +3793,8 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                             tip.content.appendChild(renderArtistPopup()[0]);
                         });
                     } catch (error) {
-                        console.error("[TPT]: Failed to load categories", error);
-                        if (DISPLAY_NETWORK_ERRORS) showMessage("Failed to load categories");
+                        console.error("[Cage Helper]: Failed to load categories", error);
+                        // The category request notice already shows the error.
                     }
                 });
 
@@ -3636,12 +3808,12 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                     const current = $button.attr("data-rip") === "1";
                     const next = !current;
 
-                    const account = accounts[index];
+                    const account = displayedAccounts[index];
                     if (!account) return;
 
                     button.disabled = true;
                     try {
-                        await setCageAccountRipStatus(account, next);
+                        await setCageAccountRipStatus(account, next, button);
                         account.rip = next;
                         $button.attr("data-rip", next ? "1" : "0");
                         $button.text(getCageRipToggleIcon(account));
@@ -3667,10 +3839,11 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                             $ripNowButton.remove();
                         }
                     } catch (error) {
-                        console.error("[TPT]: CAGE rip status update failed", error);
-                        if (DISPLAY_NETWORK_ERRORS) showMessage("CAGE rip update failed");
+                        console.error("[Cage Helper]: CAGE rip status update failed", error);
+
                     } finally {
                         button.disabled = false;
+                        repaintPopup?.();
                     }
                 });
 
@@ -3681,7 +3854,7 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                     const button = /** @type {HTMLButtonElement} */ (event.currentTarget);
                     const $button = $(button);
                     const index = Number($button.attr("data-index"));
-                    const account = accounts[index];
+                    const account = displayedAccounts[index];
                     if (!account) return;
 
                     button.disabled = true;
@@ -3691,12 +3864,13 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                             uid: account?.uid ?? null,
                             hardlink: account?.hardlink ?? null,
                             softlink: account?.softlink ?? null,
-                        });
+                        }, undefined, button);
                     } catch (error) {
-                        console.error("[TPT]: CAGE rip-now failed", error);
-                        if (DISPLAY_NETWORK_ERRORS) showMessage("CAGE download-now failed");
+                        console.error("[Cage Helper]: CAGE rip-now failed", error);
+
                     } finally {
                         button.disabled = false;
+                        repaintPopup?.();
                     }
                 });
 
@@ -3706,6 +3880,7 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                     const button = /** @type {HTMLButtonElement} */ (event.currentTarget);
                     const action = $(button).attr("data-action");
                     const $artistNameElement = $popup.closest(".ex-cage-artist-popup").prev() || $artistTag;
+                    const noticeSource = cageNoticeAnchor(button, tip.target);
 
                     // Close the popup immediately
                     if (tip && tip.hide) tip.hide();
@@ -3715,18 +3890,18 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                         const link = matchedArtist?.links?.[0] || "";
                         requestCageAction("artist/refresh-danbooru", {
                             artist_name: artistName
-                        }).catch(error => console.error("[TPT]: Refresh danbooru failed", error));
+                        }, undefined, noticeSource).catch(error => console.error("[Cage Helper]: Refresh danbooru failed", error));
                         rematchCageResult(link, $target, $artistTag);
                     } else if (action === "show-artist") {
                         requestCageAction("show-artist", {
                             artist_name: artistName
-                        }).catch(error => console.error("[TPT]: Show artist failed", error));
+                        }, undefined, noticeSource).catch(error => console.error("[Cage Helper]: Show artist failed", error));
                     } else if (action === "search-create") {
                         const link = matchedArtist?.links?.[0] || "";
                         requestCageAction("artist/search-create", {
                             artist_name: artistName,
                             link: link
-                        }).catch(error => console.error("[TPT]: Match and Download All  failed", error));
+                        }, undefined, noticeSource).catch(error => console.error("[Cage Helper]: Match and Download All  failed", error));
                         if (link) rematchCageResult(link, $target, $artistTag);
                     }
                 });
@@ -3734,8 +3909,14 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                 return $popup;
             };
 
-            const $popup = renderArtistPopup();
-            tip.content.appendChild($popup[0]);
+            let painted;
+            repaintPopup = () => {
+                if (!tip.tooltip.isConnected) { repaintPopup = undefined; return; }
+                if (painted === signature || tip.content.querySelector("select, button:disabled, :focus")) return;
+                painted = signature;
+                tip.content.replaceChildren(renderArtistPopup()[0]);
+            };
+            repaintPopup();
 
             tip.content.appendChild($popup[0]);
         });
@@ -3752,7 +3933,7 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
         const statusClass = getCageAccountStatusClass(account);
         const $accountTag = $(noIndents/* HTML */`
             <span class="ex-cage-unsorted-account" data-key="${_.escape(key)}">
-                <button type="button" class="ex-cage-no-match-button ex-cage-unsorted-plus ${statusClass}" aria-label="Match and Download All" title="Match and Download All: ${_.escape(getCageAccountDisplay(account))}">+</button>
+                <button type="button" class="ex-cage-account-asterisk ex-cage-unsorted-plus ${statusClass}" aria-label="Match and Download All" title="Match and Download All: ${_.escape(getCageAccountDisplay(account))}">+</button>
             </span>
         `);
 
@@ -3766,13 +3947,13 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
             if (!profileKey || plus.disabled) return;
             const existing = cageProfileActions.get(profileKey);
             plus.disabled = true;
-            plus.textContent = "…";
+            if (options.ruleName !== "CAGE page profile") plus.textContent = "…";
             let pending = existing;
             try {
                 if (!pending) {
                     const creation = startCageMatchAndDownload(profileUrl, plus);
                     if (!creation) return;
-                    pending = runCageProfileAction(profileUrl, "artist/search-create", creation);
+                    pending = runCageProfileAction(profileUrl, "artist/search-create", creation, plus);
                     cageProfileActions.set(profileKey, pending);
                 }
                 const { result } = await pending;
@@ -3820,7 +4001,7 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
 
                 button.disabled = true;
                 try {
-                    await setCageAccountRipStatus(account, next);
+                    await setCageAccountRipStatus(account, next, button);
                     account.rip = next;
                     $button.attr("data-rip", next ? "1" : "0");
                     $button.text(getCageRipToggleIcon(account));
@@ -3846,8 +4027,8 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                         $ripNowButton.remove();
                     }
                 } catch (error) {
-                    console.error("[TPT]: CAGE rip status update failed", error);
-                    if (DISPLAY_NETWORK_ERRORS) showMessage("CAGE rip update failed");
+                    console.error("[Cage Helper]: CAGE rip status update failed", error);
+
                 } finally {
                     button.disabled = false;
                 }
@@ -3865,10 +4046,10 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                         uid: account?.uid ?? null,
                         hardlink: account?.hardlink ?? null,
                         softlink: account?.softlink ?? null,
-                    });
+                    }, undefined, button);
                 } catch (error) {
-                    console.error("[TPT]: CAGE rip-now failed", error);
-                    if (DISPLAY_NETWORK_ERRORS) showMessage("CAGE download-now failed");
+                    console.error("[Cage Helper]: CAGE rip-now failed", error);
+
                 } finally {
                     button.disabled = false;
                 }
@@ -3880,6 +4061,7 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                 const button = /** @type {HTMLButtonElement} */ (event.currentTarget);
                 const action = $(button).attr("data-action");
                 const accountKey = `${account.site || ""}|${account.uid || ""}|${account.hardlink || account.softlink || ""}`;
+                    const noticeSource = cageNoticeAnchor(button, tip.target);
 
                 // Close the popup immediately
                 if (tip && tip.hide) tip.hide();
@@ -3892,7 +4074,7 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                         uid: account?.uid ?? null,
                         hardlink: account?.hardlink ?? null,
                         softlink: account?.softlink ?? null,
-                    }).catch(error => console.error("[TPT]: Convert to artist failed", error));
+                    }, undefined, noticeSource).catch(error => console.error("[Cage Helper]: Convert to artist failed", error));
                     rematchCageResult(profileUrl, $target, $accountTag);
                 } else if (action === "show-account") {
                     requestCageAction("show-account", {
@@ -3900,7 +4082,7 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                         uid: account?.uid ?? null,
                         hardlink: account?.hardlink ?? null,
                         softlink: account?.softlink ?? null,
-                    }).catch(error => console.error("[TPT]: Show account failed", error));
+                    }, undefined, noticeSource).catch(error => console.error("[Cage Helper]: Show account failed", error));
                 } else if (action === "search-create") {
                     const profileUrl = account?.softlink || account?.hardlink || "";
                     requestCageAction("account/search-create", {
@@ -3908,7 +4090,7 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                         uid: account?.uid ?? null,
                         hardlink: account?.hardlink ?? null,
                         softlink: account?.softlink ?? null,
-                    }).catch(error => console.error("[TPT]: Match and Download All  failed", error));
+                    }, undefined, noticeSource).catch(error => console.error("[Cage Helper]: Match and Download All  failed", error));
                     rematchCageResult(profileUrl, $target, $accountTag);
                 }
             });
@@ -3922,6 +4104,68 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
 
 const CAGE_SYNC_KEY = `cage-library-changed:${CAGE_API_URL}`;
 const cageWatchedBadges = new Map();
+const cageArtistViews = new Map();
+const cageArtistFreshAt = new Map();
+const cageArtistInFlight = new Set();
+let cageSyncEpoch = 0;
+const cageArtistKey = name => String(name || "").toLowerCase();
+function cageArtistApply(name, record, patch = false) {
+    const key = cageArtistKey(name);
+    if (!patch) cageArtistFreshAt.set(key, Date.now());
+    const cached = getCageCache(`name:${key}`);
+    if (!patch && !cached) setCageCache(`name:${key}`, {artists: [record]});
+    else if (cached?.artists) {
+        const exists = cached.artists.some(artist => cageArtistKey(artist.name) === key);
+        const artists = cached.artists.map(artist => cageArtistKey(artist.name) === key ? (patch ? {...artist, ...record} : record) : artist);
+        if (!exists && !patch) artists.unshift(record);
+        setCageCache(`name:${key}`, {artists});
+    }
+    for (const [node, view] of cageArtistViews) {
+        if (!node.isConnected) { cageArtistViews.delete(node); continue; }
+        if (cageArtistKey(view.name) === key) view.apply(record, patch);
+    }
+}
+async function cageSyncArtistViews(epoch) {
+    const all = new Map();
+    for (const [node, view] of cageArtistViews) {
+        if (!node.isConnected) cageArtistViews.delete(node);
+        else all.set(cageArtistKey(view.name), view.name);
+    }
+    const names = [...all.values()];
+    for (let start = 0; start < names.length; start += 20) {
+        const batch = names.slice(start, start + 20);
+        const response = await requestCage({names: batch});
+        if (epoch !== cageSyncEpoch) return;
+        const byName = response?.results?.by_name;
+        if (!byName) return;
+        for (const name of batch) {
+            const exact = byName[name]?.artists?.find(artist => cageArtistKey(artist.name) === cageArtistKey(name));
+            if (exact) cageArtistApply(name, exact);
+            else if (Array.isArray(byName[name]?.artists)) clearCageCache(`name:${cageArtistKey(name)}`);
+        }
+    }
+}
+async function cageRefreshArtistOnHover(name) {
+    const key = cageArtistKey(name);
+    if (Date.now() < cageOfflineUntil || cageArtistInFlight.has(key) || Date.now() - (cageArtistFreshAt.get(key) || 0) < 2200) return;
+    const epoch = cageSyncEpoch;
+    cageArtistInFlight.add(key);
+    try {
+        const response = await requestCage({name});
+        if (epoch !== cageSyncEpoch) return;
+        const exact = response?.artists?.find(artist => cageArtistKey(artist.name) === key);
+        if (exact) cageArtistApply(name, exact);
+    } catch (error) { console.debug("[Cage Helper] Could not refresh artist details", error); }
+    finally { cageArtistInFlight.delete(key); }
+}
+function cageAcceptChange(patch) {
+    cageSyncEpoch++;
+    // Discard cached artist and URL results, not existing DOM views.
+    for (const key of cageCache.keys()) {
+        if (!patch || key !== `name:${cageArtistKey(patch.name)}`) cageCache.delete(key);
+    }
+    if (patch && typeof patch.name === "string") cageArtistApply(patch.name, patch, true);
+}
 let cageRecentArtists = [];
 let cageLibraryRevision;
 let cageRecentRead;
@@ -3931,12 +4175,13 @@ let cageSyncTimer;
 let cageSyncActive = false;
 let cageSyncAgain = false;
 
-function cageAnnounceMatch () {
+function cageAnnounceMatch (patch, refreshPanel = true) {
+    cageAcceptChange(patch);
     // Script storage bridges different website origins, including different tabs.
-    try { GM_setValue(CAGE_SYNC_KEY, `${Date.now()}:${Math.random()}`); }
+    try { GM_setValue(CAGE_SYNC_KEY, {nonce: `${Date.now()}:${Math.random()}`, patch: patch || null}); }
     catch (error) { console.warn("[Cage Helper] Could not broadcast match", error); }
     cageScheduleBadgeSync();
-    if (cageRecentPanel) void cageRecentPanel.update(true);
+    if (refreshPanel && cageRecentPanel) void cageRecentPanel.update(true);
     void cageReadRecent();
 }
 
@@ -3949,7 +4194,10 @@ function cageScheduleBadgeSync () {
 async function cageSyncBadges () {
     if (cageSyncActive) { cageSyncAgain = true; return; }
     cageSyncActive = true;
+    const epoch = cageSyncEpoch;
     try {
+        await cageSyncArtistViews(epoch);
+        if (epoch !== cageSyncEpoch) return;
         const grouped = new Map();
         for (const [slot, entry] of cageWatchedBadges) {
             if (!slot.isConnected) { cageWatchedBadges.delete(slot); continue; }
@@ -3965,6 +4213,7 @@ async function cageSyncBadges () {
             const urls = [...new Set(batch.flatMap(([, group]) => [...group.urls]))];
             if (!urls.length) continue;
             const response = await requestCage({ urls });
+            if (epoch !== cageSyncEpoch) return;
             const byUrl = response?.results?.by_url;
             if (!byUrl) break;
             for (const [key, group] of batch) {
@@ -3977,6 +4226,7 @@ async function cageSyncBadges () {
                 if (cageHasMatch(result)) setCageCache(`url:${key}`, result);
                 else clearCageCache(`url:${key}`);
                 for (const entry of group.entries) entry.update(result);
+                if (cageRecentPanel?.key === key) void cageRecentPanel.update(false, result);
             }
         }
     } catch (error) {
@@ -3997,7 +4247,7 @@ async function cageReadRecent () {
             const changed = cageLibraryRevision !== undefined && cageLibraryRevision !== result.revision;
             cageLibraryRevision = result.revision;
             cageRecentArtists = result.artists.filter(item => typeof item?.id === "string" && typeof item?.name === "string").slice(0, 12);
-            if (changed) cageScheduleBadgeSync();
+            if (changed) { cageAcceptChange(); cageScheduleBadgeSync(); }
             if (cageRecentPanel) cageRecentPanel.update(changed);
         } catch (error) {
             cageRecentArtists = [];
@@ -4015,6 +4265,7 @@ function cageStartSync () {
     if (typeof GM_addValueChangeListener === "function") {
         GM_addValueChangeListener(CAGE_SYNC_KEY, (_key, _previous, _next, remote) => {
             if (!remote) return;
+            cageAcceptChange(_next?.patch);
             cageScheduleBadgeSync();
             void cageReadRecent();
         });
@@ -4028,10 +4279,12 @@ function cageStartSync () {
     document.addEventListener("visibilitychange", refresh);
     setInterval(() => {
         for (const slot of cageWatchedBadges.keys()) if (!slot.isConnected) cageWatchedBadges.delete(slot);
-        if (cageRecentUnsupported) {
-            if (!document.hidden) cageScheduleBadgeSync();
-        } else void cageReadRecent();
-    }, 15000);
+        for (const [node] of cageArtistViews) if (!node.isConnected) cageArtistViews.delete(node);
+        for (const [key, time] of cageArtistFreshAt) if (Date.now() - time > 60000) cageArtistFreshAt.delete(key);
+        if (document.hidden) return;
+        cageScheduleBadgeSync();
+        if (!cageRecentUnsupported) void cageReadRecent();
+    }, 10000);
     void cageReadRecent();
 }
 
@@ -4055,24 +4308,26 @@ async function renderCageProfile (element, profileUrl, options, fresh = false, s
     const anchor = document.createElement("span");
     slot.append(anchor);
     slot.setAttribute("aria-busy", "true");
-    const result = supplied === undefined ? await findCageByUrl(profileUrl, fresh) : supplied;
+    const result = supplied === undefined ? await findCageByUrl(profileUrl, fresh, options.noticeAnchor) : supplied;
     if (!slot.isConnected) return;
     slot.removeAttribute("aria-busy");
     function watch (initial) {
         cageWatchedBadges.set(slot, { url: profileUrl, update: next => {
-            if (!slot.isConnected || cageProfileActions.has(profileKey)) return;
-            const linked = next.artist_accounts.length > 0;
-            if (linked || (initial === null && !cageHasMatch(next)) || (cageHasMatch(next) !== cageHasMatch(initial))) {
+            if (!slot.isConnected || cageProfileActions.has(profileKey) || cageRecentAttachments.has(profileKey)) return;
+            const identities = result => JSON.stringify([
+                [...new Set((result?.artist_accounts || []).map(a => a.artist))].sort(),
+                (result?.unsorted_accounts || []).map(a => [a.site, a.uid, a.name, a.rip, a.exists, a.datefailed, a.softlink, a.hardlink]).sort(),
+            ]);
+            if (initial === null || identities(next) !== identities(initial)) {
                 void renderCageProfile(element, profileUrl, options, true, next);
             }
         } });
     }
+    watch(result);
     if (cageHasMatch(result)) {
-        if (!result.artist_accounts.length) watch(result);
         await addCageMatches($(anchor), result, options, profileUrl, next => renderCageProfile(element, profileUrl, options, true, next));
         return;
     }
-    watch(result);
     const button = document.createElement("button");
     button.type = "button";
     button.className = "ex-cage-no-match-button";
@@ -4085,7 +4340,7 @@ async function renderCageProfile (element, profileUrl, options, fresh = false, s
         const offline = state === "offline";
         const busy = state === "busy";
         button.disabled = busy;
-        button.textContent = offline ? "⚙" : busy ? "…" : "+";
+        button.textContent = offline ? "⚙" : busy && options.ruleName !== "CAGE page profile" ? "…" : "+";
         button.setAttribute("aria-label", offline ? "CAGE connection settings" : busy ? "Waiting for CAGE" : "Match and Download All");
         button.title = message || (offline ? "Cannot reach CAGE. Open connection settings." : busy ? "Waiting for CAGE…" : "Match and Download All (right-click for unsorted download)");
         button.dataset.cageState = state;
@@ -4097,7 +4352,7 @@ async function renderCageProfile (element, profileUrl, options, fresh = false, s
         if (button.dataset.cageState !== "unmatched") return;
         const existing = cageProfileActions.get(profileKey);
         setState("busy");
-        const pending = existing || runCageProfileAction(profileUrl, route, creation);
+        const pending = existing || runCageProfileAction(profileUrl, route, creation, button);
         if (!existing) cageProfileActions.set(profileKey, pending);
         let outcome;
         try { outcome = await pending; }
@@ -4142,22 +4397,24 @@ async function renderCageProfile (element, profileUrl, options, fresh = false, s
 function startCageMatchAndDownload (profileUrl, anchor) {
     const link = cageUrlCandidates(profileUrl)[0];
     if (!link) return null;
+    if (cageRecentAttachments.has(getCageProfileUrlKey(link))) {
+        showMessage("CAGE is already adding this account to a recent artist.", anchor);
+        return null;
+    }
     const host = CAGE_API_URL;
-    const creation = requestCageAction("artist/search-create", { link, track_creation: true });
+    const source = cageNoticeAnchor(anchor);
+    const creation = requestCageAction("artist/search-create", { link, track_creation: true }, undefined, source);
     showCageCreationCategory(anchor, async category => {
         if (category === undefined) return;
         try {
             const started = await creation;
             if (!started?.creation_id || host !== CAGE_API_URL) {
-                showMessage("CAGE could not apply the category. Check the desktop app.");
+                showMessage("CAGE could not apply the category. Check the desktop app.", source, "error");
                 return;
             }
-            const result = await requestCageAction("artist/creation-category", { creation_id: started.creation_id, category });
-            if (result.status === "no_new_artist") showMessage("No new artist was created. Existing categories were not changed.");
-            else if (result.status === "pending") showMessage("Category saved for the new artist.");
-            else if (result.status === "applied") { showMessage("Artist category saved."); cageAnnounceMatch(); }
+            await requestCageAction("artist/creation-category", { creation_id: started.creation_id, category }, undefined, source);
         } catch (error) {
-            showMessage("CAGE did not confirm the category change. Check the desktop app.");
+            // The request notice already shows the error.
         }
     });
     return creation;
@@ -4166,14 +4423,14 @@ function startCageMatchAndDownload (profileUrl, anchor) {
 let cageCategoryCache;
 let cageCategoryDialog;
 
-function loadCageCreationCategories () {
+function loadCageCreationCategories (anchor) {
     const host = CAGE_API_URL;
     if (cageCategoryCache?.host === host && Date.now() < cageCategoryCache.until) {
         return cageCategoryCache.promise;
     }
     const entry = { host, until: Infinity };
     cageCategoryCache = entry;
-    entry.promise = requestCage({ endpoint: "/categories", method: "GET" }).then(result => {
+    entry.promise = requestCage({ endpoint: "/categories", method: "GET" }, anchor, anchor ? "Load artist categories" : undefined).then(result => {
         entry.until = Date.now() + 30_000;
         return result;
     }).catch(error => {
@@ -4269,7 +4526,7 @@ function showCageCreationCategory (anchor, onChoose) {
     window.addEventListener("resize", position, listener);
     position();
     menu.focus({ preventScroll: true });
-    void loadCageCreationCategories().then(result => {
+    void loadCageCreationCategories(menu).then(result => {
         if (!open || host !== CAGE_API_URL) return;
         if (result?.live_creation_category !== true) {
             status.textContent = "Update the CAGE desktop script to choose a category. Creation continues with the default.";
@@ -4288,7 +4545,8 @@ function showCageCreationCategory (anchor, onChoose) {
     });
 }
 
-async function runCageProfileAction (profileUrl, route, creation) {
+async function runCageProfileAction (profileUrl, route, creation, anchor) {
+    const source = cageNoticeAnchor(anchor);
     const link = cageUrlCandidates(profileUrl)[0];
     if (!link) return { result: null };
     // Check current state again before creating anything from a stale badge.
@@ -4296,7 +4554,7 @@ async function runCageProfileAction (profileUrl, route, creation) {
     if (!creation && (before === null || cageHasMatch(before))) return { result: before };
     let acknowledged = false;
     try {
-        const response = await (creation || requestCageAction(route, { link }));
+        const response = await (creation || requestCageAction(route, { link }, undefined, source));
         acknowledged = response?.ok === true;
     } catch (error) {
         console.warn("[Cage Helper] CAGE did not confirm the action", error);
@@ -4312,7 +4570,7 @@ async function runCageProfileAction (profileUrl, route, creation) {
     const message = result === null ? "CAGE is unreachable. Open connection settings."
         : acknowledged ? "Request sent to CAGE. No match visible yet; check CAGE before trying again."
         : "CAGE did not confirm the request. Check CAGE before trying again.";
-    showMessage(message);
+    if (acknowledged) showMessage(message, source, result === null ? "error" : "info");
     return { result, message };
 }
 
@@ -5020,7 +5278,7 @@ async function buildArtistTooltipContent (artist) {
     const lastPage = Math.ceil(visiblePostsCount / ARTIST_POST_PREVIEW_LIMIT);
     const $content = $(noIndents/* HTML */`
         <article class="container" part="container">
-            ${GM_getResourceText("settings_icon")}
+            <button type="button" class="settings-icon" aria-label="Settings" title="Settings">⚙</button>
             <section class="header">
                 <a class="artist-name tag-category-artist"
                    href="${BOORU}/artists/${artist.id}"
@@ -5430,7 +5688,7 @@ function showSettings (focusConnection = false) {
                 `;
             default:
                 // @ts-expect-error - here `type` is `never`
-                console.error(`[TPT]: Unsupported type ${setting.type}`);
+                console.error(`[Cage Helper]: Unsupported type ${setting.type}`);
                 return "";
         }
     }
@@ -5559,91 +5817,65 @@ function showSettings (focusConnection = false) {
     if (focusConnection === true) $settings.find('[name="cage_api_url"]')[0]?.focus();
 }
 
-/** @type {JQuery} */
-let $messageContainer;
-
-/** @param {string} msg */
-function showMessage (msg) {
-    if ($messageContainer) {
-        if ($messageContainer.find("#msg").text() === msg) return;
-        $messageContainer.toggleClass("hide", !msg).find("#msg").text(msg);
-        return;
+const cageNotices = new Set();
+const cageNoticeAnchors = new WeakMap();
+const cageNoticeLatest = new WeakMap();
+function cageNoticeAnchor(anchor, fallback = null) {
+    return { anchor, fallback, rect: anchor?.getBoundingClientRect?.() };
+}
+function showMessage (msg, source, state = "info", duration = 2700) {
+    if (!msg || !document.body) return () => {};
+    const spot = source && Object.hasOwn(source, "rect") ? source : cageNoticeAnchor(source);
+    const previous = spot.anchor && cageNoticeAnchors.get(spot.anchor);
+    previous?.remove();
+    const token = {};
+    if (spot.anchor) cageNoticeLatest.set(spot.anchor, token);
+    while (cageNotices.size >= 4) cageNotices.values().next().value.remove();
+    const el = document.createElement("div");
+    el.className = "ex-cage-notice";
+    el.setAttribute("role", "status");
+    el.setAttribute("aria-live", "polite");
+    document.body.append(el);
+    let timer, cleanup, removed = false;
+    const position = () => {
+        const anchor = spot.anchor?.isConnected && spot.anchor.getClientRects().length ? spot.anchor : spot.fallback?.isConnected && spot.fallback.getClientRects().length ? spot.fallback : null;
+        const rect = anchor?.getBoundingClientRect() || spot.rect;
+        const x = rect?.left ?? innerWidth - el.offsetWidth - 16;
+        const below = (rect?.bottom ?? innerHeight - el.offsetHeight - 24) + 7;
+        const y = below + el.offsetHeight <= innerHeight - 8 ? below : (rect?.top ?? innerHeight - 12) - el.offsetHeight - 7;
+        el.style.left = `${Math.max(8, Math.min(x, innerWidth - el.offsetWidth - 8))}px`;
+        el.style.top = `${Math.max(8, Math.min(y, innerHeight - el.offsetHeight - 8))}px`;
+    };
+    const notice = { remove() {
+        if (removed) return;
+        removed = true;
+        clearTimeout(timer); clearTimeout(cleanup);
+        window.removeEventListener("scroll", position, true);
+        window.removeEventListener("resize", position);
+        el.remove(); cageNotices.delete(notice);
+        if (spot.anchor && cageNoticeAnchors.get(spot.anchor) === notice) cageNoticeAnchors.delete(spot.anchor);
+    } };
+    if (spot.anchor) cageNoticeAnchors.set(spot.anchor, notice);
+    cageNotices.add(notice);
+    window.addEventListener("scroll", position, true);
+    window.addEventListener("resize", position);
+    function update(text, kind = "info", ms = 2700) {
+        if (removed) {
+            if (!spot.anchor || cageNoticeLatest.get(spot.anchor) === token) showMessage(text, spot, kind, ms);
+            return;
+        }
+        clearTimeout(timer); clearTimeout(cleanup);
+        el.dataset.kind = kind;
+        el.classList.remove("is-fading");
+        el.textContent = text;
+        position();
+        timer = setTimeout(() => {
+            el.classList.add("is-fading");
+            cleanup = setTimeout(notice.remove, 220);
+        }, ms);
     }
-    if (!$messageContainer && !msg) return;
-
-    const $shadowContainer = $("<div id=ex-message>").appendTo("body");
-
-    const styles = /* CSS */`
-        #ui-message {
-            width: 100vw;
-            height: 0;
-            display: flex;
-            align-items: flex-start;
-            justify-content: center;
-            position: relative;
-            z-index: 3100000;
-        }
-        .container {
-            font-family: Verdana, Helvetica, sans-serif;
-            padding: 20px;
-            font-size: 12px;
-            opacity: 1;
-            transform: translateY(20px);
-            transition: all 0.5s;
-            box-shadow: 0 0 50px #f00;
-        }
-        .hide .container {
-            opacity: 0;
-            transform: translateY(-100%);
-        }
-        .tip-light .container {
-            background-color: #fff;
-            border: 1px solid #888;
-            color: #222;
-        }
-        .tip-dark .container {
-            background-color: #222;
-            border: 1px solid #888;
-            color: #fff;
-        }
-        .container h2 {
-            margin: auto;
-        }
-        input[type="button"] {
-            margin: 0 5px;
-        }
-
-        .settings-icon {
-            position:absolute;
-            top: 5px;
-            right: 5px;
-            width: 16px;
-            height: 16px;
-            cursor: pointer;
-        }
-        .settings-icon path {
-            fill: #888;
-        }
-    `;
-    $messageContainer = $(noIndents/* HTML */`
-        <div id="ui-message" class="hide">
-            <div class="container">
-                The Cage Helper: <span id="msg"></span>
-                <input class="close" type="button" value="Close" />
-                ${GM_getResourceText("settings_icon")}
-            </div>
-        </div>
-    `);
-
-    $messageContainer.find(".settings-icon").click(showSettings);
-    $messageContainer.find(".close").click(() => $messageContainer.addClass("hide"));
-
-    const { theme } = chooseBackgroundColorScheme($("body"));
-    $messageContainer.addClass(`tip-${theme}`);
-
-    attachShadow($shadowContainer, $messageContainer, styles);
-
-    showMessage(msg);
+    update(msg, state, duration);
+    return update;
 }
 
 /**
@@ -7674,78 +7906,142 @@ function cageInlineProfile (value) {
     return url.origin + path;
 }
 
+const CAGE_PANEL_POSITION_KEY = "cage-floating-panel-position-v1";
+const cageRecentAttachments = new Set();
 let cageRecentPanel;
+function cagePanelPosition(panel, saved = GM_getValue(CAGE_PANEL_POSITION_KEY, null)) {
+    const pin = saved && ["left", "right"].includes(saved.horizontal) && ["top", "bottom"].includes(saved.vertical)
+        && Number.isFinite(saved.x) && Number.isFinite(saved.y)
+        ? saved : { horizontal: "right", vertical: "bottom", x: 16, y: 18 };
+    const margin = (value, space) => Math.max(0, Math.min(value, space));
+    Object.assign(panel.style, {left: "auto", right: "auto", top: "auto", bottom: "auto"});
+    panel.style[pin.horizontal] = `${margin(pin.x, innerWidth - panel.offsetWidth)}px`;
+    panel.style[pin.vertical] = `${margin(pin.y, innerHeight - panel.offsetHeight)}px`;
+}
+function cagePinForRect(rect, width, height) {
+    const right = width - rect.right, bottom = height - rect.bottom;
+    return {
+        horizontal: rect.left <= right ? "left" : "right",
+        vertical: rect.top <= bottom ? "top" : "bottom",
+        x: Math.max(0, Math.round(Math.min(rect.left, right))),
+        y: Math.max(0, Math.round(Math.min(rect.top, bottom))),
+    };
+}
+function cageMakePanelDraggable(panel, handle) {
+    let drag;
+    const move = (x, y) => {
+        panel.style.right = panel.style.bottom = "auto";
+        panel.style.left = `${Math.max(0, Math.min(x, innerWidth - panel.offsetWidth))}px`;
+        panel.style.top = `${Math.max(0, Math.min(y, innerHeight - panel.offsetHeight))}px`;
+    };
+    handle.addEventListener("pointerdown", event => {
+        if (!event.isTrusted || event.button !== 0 || !event.isPrimary) return;
+        event.preventDefault();
+        const rect = panel.getBoundingClientRect();
+        drag = { id: event.pointerId, x: event.clientX - rect.left, y: event.clientY - rect.top };
+        handle.setPointerCapture(event.pointerId);
+        handle.classList.add("is-dragging");
+    });
+    handle.addEventListener("pointermove", event => {
+        if (drag?.id === event.pointerId) move(event.clientX - drag.x, event.clientY - drag.y);
+    });
+    const finish = event => {
+        if (drag?.id !== event.pointerId) return;
+        drag = undefined;
+        handle.classList.remove("is-dragging");
+        if (event.type === "pointerup") {
+            GM_setValue(CAGE_PANEL_POSITION_KEY, cagePinForRect(panel.getBoundingClientRect(), innerWidth, innerHeight));
+        }
+        cagePanelPosition(panel);
+    };
+    ["pointerup", "pointercancel", "lostpointercapture"].forEach(type => handle.addEventListener(type, finish));
+    handle.addEventListener("keydown", event => {
+        if (!event.isTrusted || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+        event.preventDefault();
+        const rect = panel.getBoundingClientRect();
+        move(rect.left + (event.key === "ArrowRight" ? 12 : event.key === "ArrowLeft" ? -12 : 0),
+             rect.top + (event.key === "ArrowDown" ? 12 : event.key === "ArrowUp" ? -12 : 0));
+        GM_setValue(CAGE_PANEL_POSITION_KEY, cagePinForRect(panel.getBoundingClientRect(), innerWidth, innerHeight));
+        cagePanelPosition(panel);
+    });
+}
+window.addEventListener("resize", () => { if (cagePagePanel?.isConnected && !cagePagePanel.hidden && !cagePagePanel.querySelector(".is-dragging")) cagePanelPosition(cagePagePanel); });
 function cageMountRecentArtists (profileUrl, container) {
     const link = cageUrlCandidates(profileUrl)[0];
     if (!link) return;
-    const details = document.createElement("details");
-    details.className = "ex-cage-recent-artists";
-    details.hidden = true;
-    const title = document.createElement("summary");
-    title.textContent = "Add to a recent artist";
     const select = document.createElement("select");
-    select.setAttribute("aria-label", "Recently active artists");
-    const add = document.createElement("button");
-    add.type = "button";
-    add.textContent = "Add account & set to download";
-    add.disabled = true;
+    select.className = "ex-cage-recent-artists";
+    select.setAttribute("aria-label", "Add to recent artists");
+    select.append(new Option("Add to recent artists", "", true, true));
+    select.options[0].disabled = true;
     const status = document.createElement("div");
+    status.className = "ex-cage-recent-status";
     status.setAttribute("role", "status");
-    details.append(title, select, add, status);
-    container.append(details);
-    let owned, working = false, signature = "";
+    container.append(select, status);
+    const key = getCageProfileUrlKey(link);
+    let owned, working = false, signature = "", updateId = 0;
+    let options = new Map();
     const updateControls = () => {
-        add.disabled = working || owned !== false || !select.value;
-        select.disabled = working;
+        select.hidden = owned === true;
+        select.disabled = working || owned !== false || !options.size;
+        container.hidden = container.dataset.dismissed === "true"
+            || (container.classList.contains("ex-cage-recent-only") && owned === true);
+        if (!container.hidden && !container.querySelector(".is-dragging")) cagePanelPosition(container);
     };
     const panel = {
-        update: async (fresh = false) => {
+        key,
+        update: async (fresh = false, supplied) => {
             if (!container.isConnected || cageRecentPanel !== panel) return;
-            if (fresh || owned === undefined) {
-                const result = await findCageByUrl(link, fresh);
-                if (!container.isConnected || cageRecentPanel !== panel) return;
+            const id = ++updateId;
+            if (supplied !== undefined || fresh || owned === undefined) {
+                const result = supplied === undefined ? await findCageByUrl(link, fresh) : supplied;
+                if (id !== updateId || !container.isConnected || cageRecentPanel !== panel) return;
                 owned = result === null ? undefined : result.artist_accounts.length > 0;
             }
-            details.hidden = owned !== false || !cageRecentArtists.length;
-            if (container.classList.contains("ex-cage-recent-only")) container.hidden = details.hidden;
             const next = JSON.stringify(cageRecentArtists);
-            if (signature !== next) {
+            if (signature !== next || !select.options.length) {
                 signature = next;
-                const previous = select.value;
-                const placeholder = new Option("Choose a recent artist…", "");
-                select.replaceChildren(placeholder, ...cageRecentArtists.map(artist => new Option(
+                options = new Map(cageRecentArtists.map(artist => [artist.id, artist]));
+                const placeholder = new Option("Add to recent artists", "", true, true);
+                placeholder.disabled = true;
+                select.replaceChildren(placeholder, ...[...options.values()].map(artist => new Option(
                     `${artist.name}${artist.accounts ? ` (${artist.accounts})` : ""}${Array.isArray(artist.activity) && artist.activity.length ? ` · ${artist.activity.join(", ")}` : ""}`, artist.id,
                 )));
-                if (cageRecentArtists.some(artist => artist.id === previous)) select.value = previous;
-                else select.value = "";
             }
+            select.title = owned === undefined ? "Waiting for CAGE connection"
+                : !options.size ? "No recently active artists in CAGE" : "Select an artist to add this account immediately";
             updateControls();
         },
     };
     cageRecentPanel = panel;
-    select.addEventListener("change", updateControls);
-    add.addEventListener("click", async event => {
-        if (!event.isTrusted || add.disabled || working || cageRecentPanel !== panel) return;
-        event.preventDefault();
-        const artist = cageRecentArtists.find(item => item.id === select.value);
-        if (!artist) return;
+    updateControls();
+    select.addEventListener("change", async event => {
+        if (!event.isTrusted || working || select.disabled || container.hidden || cageRecentPanel !== panel) return;
+        event.stopPropagation();
+        const artist = options.get(select.value);
+        select.value = "";
+        if (!artist || !cageRecentArtists.some(item => item.id === artist.id && item.name === artist.name)) return;
+        if (cageProfileActions.has(key) || cageRecentAttachments.has(key)) {
+            status.textContent = "CAGE is already working on this account.";
+            return;
+        }
         working = true;
+        cageRecentAttachments.add(key);
         status.textContent = "Adding account in CAGE…";
         updateControls();
         try {
-            const response = await requestCageAction("artist/attach-account", { link, artist_id: artist.id }, 90_000);
+            const response = await requestCageAction("artist/attach-account", { link, artist_id: artist.id }, 90_000, select, `Add to ${artist.name}`);
             if (response?.ok !== true) throw new Error("CAGE did not confirm the account was added.");
-            clearCageCache(`url:${getCageProfileUrlKey(link)}`);
-            cageAnnounceMatch();
+            clearCageCache(`url:${key}`);
             owned = true;
-            showMessage(response.download_enabled === true
-                ? `Account added to ${artist.name} and set to download.`
-                : `Account added to ${artist.name}. Automatic download was not enabled.`);
-            void panel.update();
+            status.textContent = "";
+            cageAnnounceMatch();
+
         } catch (error) {
             status.textContent = `${error.message} Check CAGE before trying again.`;
             void panel.update(true);
         } finally {
+            cageRecentAttachments.delete(key);
             working = false;
             updateControls();
         }
@@ -7763,25 +8059,37 @@ function cageShowPagePanel (profileUrl, fresh = false, recentOnly = false) {
     cagePagePanel = document.createElement("div");
     cagePagePanel.className = "ex-cage-page-panel";
     cagePagePanel.dataset.url = profileUrl;
+    const header = document.createElement("div");
+    header.className = "ex-cage-page-panel-header";
+    const handle = document.createElement("button");
+    handle.type = "button";
+    handle.className = "ex-cage-panel-drag";
+    handle.textContent = "⠿ CAGE";
+    handle.title = "Drag to move CAGE, or focus and use arrow keys";
+    handle.setAttribute("aria-label", "Move CAGE panel with arrow keys or by dragging");
     const label = document.createElement("span");
-    label.textContent = "CAGE ";
     label.title = profileUrl;
     const close = document.createElement("button");
     close.type = "button";
+    close.className = "ex-cage-panel-close";
     close.textContent = "×";
     close.title = "Hide CAGE on this page";
+    close.setAttribute("aria-label", close.title);
+    const current = cagePagePanel;
     close.addEventListener("click", event => {
         if (!event.isTrusted) return;
-        close.parentElement.hidden = true;
+        current.dataset.dismissed = "true";
+        current.hidden = true;
     });
-    if (recentOnly) {
-        cagePagePanel.hidden = true;
-        cagePagePanel.classList.add("ex-cage-recent-only");
-    } else {
-        cagePagePanel.append(label, close);
-    }
-    document.body.append(cagePagePanel);
-    if (!recentOnly) void renderCageProfile(label, profileUrl, { ruleName: "CAGE page profile" }, fresh);
+    if (recentOnly) current.classList.add("ex-cage-recent-only");
+    header.append(handle, label, close);
+    current.append(header);
+    document.body.append(current);
+    cagePanelPosition(current);
+    cageMakePanelDraggable(current, handle);
+    void renderCageProfile(label, profileUrl, { ruleName: "CAGE page profile", noticeAnchor: fresh ? handle : undefined }, fresh).then(() => {
+        if (current.isConnected && !current.hidden && !handle.classList.contains("is-dragging")) cagePanelPosition(current);
+    });
     cageMountRecentArtists(profileUrl, cagePagePanel);
 }
 
@@ -7804,7 +8112,6 @@ function cageWatchPageProfile (inline = false) {
 }
 
 function cageInitStyles () {
-    GM_jQuery_setup();
     GM_addStyle(PROGRAM_CSS);
     GM_addStyle(TOOLTIP_CSS);
     GM_addStyle(`
@@ -7812,14 +8119,18 @@ function cageInitStyles () {
             padding:6px 9px; background:#24242b; color:#fff; border:1px solid #777;
             border-radius:8px; box-shadow:0 3px 15px #0006; font:13px system-ui,sans-serif; }
         .ex-cage-page-panel[hidden] { display:none !important; }
-        .ex-cage-page-panel > button { background:none; border:0; color:inherit;
-            font-size:16px; margin-left:8px; padding:0 2px; cursor:pointer; }
-        .ex-cage-recent-artists { margin:4px 0 2px; max-width:min(360px,80vw); }
+        .ex-cage-page-panel { box-sizing:border-box; width:max-content; max-width:calc(100vw - 8px); }
+        .ex-cage-page-panel-header { display:flex; align-items:center; gap:6px; min-height:25px; padding-right:24px; }
+        .ex-cage-panel-drag, .ex-cage-panel-close { appearance:none; background:none; border:0;
+            color:inherit; font:inherit; padding:2px 3px; }
+        .ex-cage-panel-drag { cursor:grab; touch-action:none; user-select:none; }
+        .ex-cage-panel-drag.is-dragging { cursor:grabbing; }
+        .ex-cage-panel-close { position:absolute; top:4px; right:5px; font-size:19px; line-height:20px; cursor:pointer; }
+        .ex-cage-recent-artists { display:block; width:100%; max-width:min(310px,80vw); margin:4px 0 2px;
+            padding:3px 6px; color:CanvasText; background:Canvas; border:1px solid #777; border-radius:4px; font:inherit; }
         .ex-cage-recent-artists[hidden] { display:none !important; }
-        .ex-cage-recent-artists summary { cursor:pointer; }
-        .ex-cage-recent-artists select { max-width:240px; margin:6px 6px 0 0; }
-        .ex-cage-recent-artists button { margin-top:6px; }
-        .ex-cage-recent-artists [role="status"] { margin-top:4px; }
+        .ex-cage-recent-status { max-width:260px; overflow-wrap:anywhere; }
+        .ex-cage-recent-status:not(:empty) { margin-top:4px; }
         .ex-cage-no-match-button[data-cage-state="offline"] { font-size:15px; }
     `);
     const { theme } = chooseBackgroundColorScheme($(document.body));
@@ -7895,7 +8206,7 @@ function initialize () {
             } else if (window.location.host.endsWith("reddit.com")) {
                 initializeReddit();
             } else {
-                console.warn("[TPT]: Unsupported domain", window.location.host);
+                console.warn("[Cage Helper]: Unsupported domain", window.location.host);
             }
     }
     startFindAndTranslate();
