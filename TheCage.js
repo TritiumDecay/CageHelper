@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         Cage Helper
 // @author       Tritium Decay
-// @version      4.4.0
+// @version      4.4.1
 // @homepageURL  https://github.com/TritiumDecay/CageHelper
 // @updateURL    https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.js
 // @downloadURL  https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.js
@@ -3661,7 +3661,6 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
         }});
         addTooltip($artistNameSpan, (tip) => {
             tip.content.textContent = "";
-            void cageRefreshArtistOnHover(artistName);
             const renderArtistPopup = () => {
                 const displayedAccounts = accounts;
                 const currentCategory = matchedArtist?.category || null;
@@ -3917,8 +3916,8 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                 tip.content.replaceChildren(renderArtistPopup()[0]);
             };
             repaintPopup();
-
-            tip.content.appendChild($popup[0]);
+            void cageRefreshArtistOnHover(artistName).catch(error =>
+                console.warn("[Cage Helper] Artist details refresh failed", error));
         });
 
         $cageContainer.append($artistTag);
