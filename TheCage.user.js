@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         Cage Helper
 // @author       Tritium Decay
-// @version      4.4.2
+// @version      4.4.3
 // @homepageURL  https://github.com/TritiumDecay/CageHelper
 // @updateURL    https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.js
 // @downloadURL  https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.js
@@ -101,11 +101,6 @@
 /** @satisfies {Setting[]} */
 const SETTINGS_SCHEMA = /** @type {const} */([
     {
-        name: "use_cage",
-        defValue: true,
-        descr: "Use The CAGE local database for artist lookups",
-        type: "boolean",
-    }, {
         name: "artist_name_format",
         defValue: "full",
         descr: "Artist name display format",
@@ -123,7 +118,7 @@ const SETTINGS_SCHEMA = /** @type {const} */([
         name: "cache_lifetime",
         defValue: 60 * 5,
         descr:
-            "The amount of time in seconds to cache data from Danbooru before querying again",
+            "How long, in seconds, to cache CAGE lookup results",
         type: "number",
     }, {
         name: "debug",
@@ -134,11 +129,6 @@ const SETTINGS_SCHEMA = /** @type {const} */([
         name: "show_background_cage_requests",
         defValue: false,
         descr: "Show notices for automatic CAGE lookups and sync requests",
-        type: "boolean",
-    }, {
-        name: "display_network_errors",
-        defValue: true,
-        descr: "Display a message when a request error occurs",
         type: "boolean",
     },
 ]);
@@ -215,45 +205,11 @@ const SETTINGS = {
 
 /** @typedef {"g"|"s"|"q"|"e"} Rating */
 
-/** Use CAGE-only mode for this script */
-const USE_CAGE = true;
 /** The CAGE API base URL */
 const CAGE_API_URL = SETTINGS.get("cage_api_url");
-/** How long (in seconds) to cache translated tag lookups */
-const CACHE_LIFETIME = `${SETTINGS.get("cache_lifetime")}s`;
-/** Number of recent posts to show in artist tooltips */
-const ARTIST_POST_PREVIEW_LIMIT = SETTINGS.get("preview_limit");
-/** The upper level of rating to show preview. Higher ratings will be blurred */
-const SHOW_PREVIEW_RATING = SETTINGS.get("show_preview_rating");
-/** Whether to show deleted images in the preview or from the posts link */
-const SHOW_DELETED = SETTINGS.get("show_deleted");
 /** Whether to print an additional info into the console */
 const DEBUG = SETTINGS.get("debug");
-/** Show an error message when a request error happens */
-const DISPLAY_NETWORK_ERRORS = SETTINGS.get("display_network_errors");
-
-// Domains where images outside of whitelist are blocked
-const DOMAIN_USES_CSP = [
-    "twitter.com",
-    "bcy.net",
-    "pawoo.net",
-    "x.com",
-    "baraag.net",
-].includes(window.location.host);
-
-// The maximum size of a URL before using a POST request.
-// The actual limit is 8154, but setting it lower accounts for the rest of the URL as well.
-// Seems like Danbooru's limit is 6577 of unencoded data, so, with space for encoding, let it be 4k.
-// It's preferable to use a GET request when able since GET supports caching and POST does not.
-const MAXIMUM_URI_LENGTH = 4000;
-
-// For network error management
-const MAX_NETWORK_ERRORS = 12;
-const MAX_NETWORK_RETRIES = 3;
-const REQUEST_INTERVAL = 500; // in ms
-const RETRY_REQUEST_INTERVAL = 30_000; // in ms
-
-const TAG_SELECTOR = ".ex-translated-tags, .ex-artist-tag, .ex-cage-artist-tag";
+const TAG_SELECTOR = ".ex-cage-artist-tag";
 
 /**
  * @typedef {object} TagPosition
@@ -292,100 +248,31 @@ const TAG_POSITIONS = {
 };
 
 const PROGRAM_CSS = /* CSS */`
-:root, .tpt-light, .tpt-auto {
-    --tpt-artist: #c00004;
-    --tpt-cat-0: #0075f8;
-    --tpt-cat-1: #c00004;
-    --tpt-cat-3: #a800aa;
-    --tpt-cat-4: #00ab2c;
-    --tpt-cat-5: #fd9200;
+:root, .cage-helper-theme-light, .cage-helper-theme-auto {
+    --cage-helper-theme-artist: #c00004;
+    --cage-helper-theme-cat-0: #0075f8;
+    --cage-helper-theme-cat-1: #c00004;
+    --cage-helper-theme-cat-3: #a800aa;
+    --cage-helper-theme-cat-4: #00ab2c;
+    --cage-helper-theme-cat-5: #fd9200;
 }
-.tpt-dark {
-    --tpt-artist: #ff8a8b;
-    --tpt-cat-0: #009be6;
-    --tpt-cat-1: #ff8a8b;
-    --tpt-cat-3: #c797ff;
-    --tpt-cat-4: #35c64a;
-    --tpt-cat-5: #ead084;
+.cage-helper-theme-dark {
+    --cage-helper-theme-artist: #ff8a8b;
+    --cage-helper-theme-cat-0: #009be6;
+    --cage-helper-theme-cat-1: #ff8a8b;
+    --cage-helper-theme-cat-3: #c797ff;
+    --cage-helper-theme-cat-4: #35c64a;
+    --cage-helper-theme-cat-5: #ead084;
 }
 @media (prefers-color-scheme: dark) {
-    .tpt-auto {
-        --tpt-artist: #ff8a8b;
-        --tpt-cat-0: #009be6;
-        --tpt-cat-1: #ff8a8b;
-        --tpt-cat-3: #c797ff;
-        --tpt-cat-4: #35c64a;
-        --tpt-cat-5: #ead084;
+    .cage-helper-theme-auto {
+        --cage-helper-theme-artist: #ff8a8b;
+        --cage-helper-theme-cat-0: #009be6;
+        --cage-helper-theme-cat-1: #ff8a8b;
+        --cage-helper-theme-cat-3: #c797ff;
+        --cage-helper-theme-cat-4: #35c64a;
+        --cage-helper-theme-cat-5: #ead084;
     }
-}
-
-.ex-translated-tags {
-    margin: 0 0.5em;
-}
-.ex-translated-tags * {
-    display: inline !important;
-    float: none !important;
-    background: none !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    text-decoration: none !important;
-    white-space: nowrap;
-}
-.ex-translated-tags::before {
-    content: "(";
-    white-space: nowrap;
-}
-.ex-translated-tags::after {
-    content: ")";
-    white-space: nowrap;
-}
-.ex-translated-tags.no-brackets::before,
-.ex-translated-tags.no-brackets::after {
-    content: none;
-}
-/* dirt hack for DevianArt: add :not(#id) to rapidly increase rule specificity */
-.ex-translated-tag-category-5:not(#id) {
-    color: var(--tpt-cat-5) !important;
-}
-.ex-translated-tag-category-4:not(#id) {
-    color: var(--tpt-cat-4) !important;
-}
-.ex-translated-tag-category-3:not(#id) {
-    color: var(--tpt-cat-3) !important;
-}
-.ex-translated-tag-category-1:not(#id) {
-    color: var(--tpt-cat-1) !important;
-}
-.ex-translated-tag-category-0:not(#id) {
-    color: var(--tpt-cat-0) !important;
-}
-
-.ex-artist-tag {
-    white-space: nowrap;
-}
-.ex-artist-tag.inline {
-    display: inline-block;
-    margin-left: 0.5em;
-}
-.ex-artist-tag a:not(#id) {
-    color: var(--tpt-artist) !important;
-    margin-left: 0.3ch;
-    text-decoration: none;
-}
-.ex-artist-tag::before {
-    content: "";
-    display: inline-block;
-    background-image: none;
-    content: "◇";
-    line-height: 1;
-    background-repeat: no-repeat;
-    background-size: 0.8em;
-    width: 0.8em;
-    height: 0.8em;
-    vertical-align: middle;
-}
-.ex-banned-artist-tag a::after {
-    content: " (banned)";
 }
 
 .ex-cage-results-container {
@@ -516,7 +403,6 @@ const PROGRAM_CSS = /* CSS */`
     align-items: center;
     gap: 6px;
 }
-
 
 .ex-cage-account-label {
     text-decoration: none;
@@ -659,7 +545,7 @@ button.ex-cage-account-asterisk.ex-cage-unsorted-plus:disabled {
     opacity: 0.6;
 }
 
-.ex-tip {
+.ex-cage-ui-tip {
     border: none;
     border-radius: 8px;
     box-shadow: none;
@@ -747,7 +633,7 @@ button.ex-cage-account-asterisk.ex-cage-unsorted-plus:disabled {
     margin-left: 0.5em;
 }
 .ex-cage-artist-tag a:not(#id) {
-    color: var(--tpt-cat-4) !important;
+    color: var(--cage-helper-theme-cat-4) !important;
     margin-left: 0.3ch;
     text-decoration: none;
 }
@@ -757,14 +643,14 @@ button.ex-cage-account-asterisk.ex-cage-unsorted-plus:disabled {
     font-weight: bold;
     font-size: 0.8em;
     line-height: 0.8em;
-    color: var(--tpt-cat-4);
+    color: var(--cage-helper-theme-cat-4);
     border: 1px solid currentColor;
     border-radius: 2px;
     padding: 0 0.25em;
     vertical-align: middle;
 }
 
-#ex-settings, #ex-message {
+#ex-cage-ui-settings, #ex-cage-ui-message {
     position: fixed;
     top: 0;
     left: 0;
@@ -776,15 +662,15 @@ const TOOLTIP_CSS = /* CSS */`
 .loading-data, .loading-data a {
     cursor: wait;
 }
-#ex-tips {
+#ex-cage-ui-tips {
     pointer-events: none;
 }
-#ex-tips > * {
+#ex-cage-ui-tips > * {
     pointer-events: all;
     z-index: 3000000;
 }
 
-.ex-tip {
+.ex-cage-ui-tip {
     position: absolute;
     --bc: #E2E2E2;
     background: var(--bg, white);
@@ -797,11 +683,11 @@ const TOOLTIP_CSS = /* CSS */`
     text-align: left;
     color: #454545;
 }
-.ex-tip.tip-dark {
+.ex-cage-ui-tip.tip-dark {
     --bc: #303030;
     color: #f3f3f3;
 }
-.ex-tip .arrow {
+.ex-cage-ui-tip .arrow {
     position: absolute;
     bottom: -8px;
     border-left: 3px solid transparent;
@@ -809,7 +695,7 @@ const TOOLTIP_CSS = /* CSS */`
     border-top: 8px solid var(--bg);
     filter: drop-shadow(1px 1px var(--bc)) drop-shadow(-1px 1px var(--bc));
 }
-.ex-tip[data-placement=bottom] .arrow {
+.ex-cage-ui-tip[data-placement=bottom] .arrow {
     bottom: auto;
     top: -8px;
     border-top: none;
@@ -841,7 +727,7 @@ const addTooltip = (target, contentProvider, { preferAbove = false } = {}) => {
         if (tooltip || !target.isConnected) return;
         const element = document.createElement("div");
         tooltip = element;
-        element.className = "ex-tip";
+        element.className = "ex-cage-ui-tip";
         element.style.cssText = "position:fixed;z-index:3000000;max-width:calc(100vw - 12px);";
         const content = document.createElement("div");
         element.append(content);
@@ -883,270 +769,6 @@ const addTooltip = (target, contentProvider, { preferAbove = false } = {}) => {
     target.addEventListener("focus", scheduleShow);
     target.addEventListener("blur", e => { if (!tooltip?.contains(e.relatedTarget)) scheduleHide(); });
 };
-/** @type {{expires_in:number} | {}} */
-const CACHE_PARAM = (CACHE_LIFETIME ? { expires_in: CACHE_LIFETIME } : {});
-// Setting this to the maximum since batches could return more than the amount being queried
-const API_LIMIT = 1000;
-
-/**
- * @template {object|object[]} T
- * @typedef {T extends object[] ? T[number] : T} Single
- */
-
-/** @typedef {"wiki"|"artist"|"tag"|"alias"|"url"|"post"|"count"} RequestName */
-/**
- * @template {object} Resp
- * @typedef {object} RequestDefinition
- * @prop {string} url Api endpoint
- * @prop {string} fields Fields to request
- * @prop {(requests: string[]) => UrlParams} params Convert data requests to endpoint request params
- * @prop {(response: Single<Resp>, request: string) => boolean} matches
- *  Check whether the response is for the passed request
- * @prop {(responses: Resp) => Resp} [filter] Filters the responded items
- * @prop {number} [limit] Limit number of items in the response
- */
-/**
- * @typedef {object} ResponseWiki
- * @prop {string} title
- * @prop {string[]} other_names
- * @prop {{ category: number }} tag
- */
-/**
- * @typedef {object} ResponseArtist
- * @prop {number} id
- * @prop {string} name
- * @prop {boolean} is_banned
- * @prop {string[]} other_names
- * @prop {Array<{ url: string, is_active: boolean }>} urls
- */
-/**
- * @typedef {object} ResponseTag
- * @prop {string} name
- * @prop {number} post_count
- * @prop {number} category
- */
-/**
- * @typedef {object} ResponseTagAlias
- * @prop {string} antecedent_name
- * @prop {{ name: string, category: number, post_count: number }} consequent_tag
- */
-/** @typedef {ResponseArtist & { is_deleted: boolean }} ResponseUrl */
-/**
- * @typedef {object} MediaAssetVariant
- * @prop {string} type
- * @prop {string} url
- * @prop {number} width
- * @prop {number} height
- * @prop {string} file_ext
- */
-/**
- * @typedef {object} MediaAsset
- * @prop {number} id
- * @prop {string} file_ext
- * @prop {number} file_size
- * @prop {number|null} duration
- * @prop {number} image_width
- * @prop {number} image_height
- * @prop {MediaAssetVariant[]} variants
- */
-/**
- * @typedef {object} ResponsePosts
- * @prop {number} id
- * @prop {string} created_at
- * @prop {string} source
- * @prop {Rating} rating
- * @prop {number|null} parent_id
- * @prop {boolean} is_pending
- * @prop {boolean} is_flagged
- * @prop {boolean} is_deleted
- * @prop {boolean} is_banned
- * @prop {boolean} has_visible_children
- * @prop {string} tag_string_general
- * @prop {string} tag_string_character
- * @prop {string} tag_string_copyright
- * @prop {string} tag_string_artist
- * @prop {string} tag_string_meta
- * @prop {MediaAsset} media_asset
- */
-/** @typedef {{ counts: { posts: number} }} ResponseCount */
-/**
- * @template {RequestName} N
- * @typedef {N extends "wiki" ? ResponseWiki :
- * N extends "artist" ? ResponseArtist :
- * N extends "tag" ? ResponseTag :
- * N extends "alias" ? ResponseTagAlias :
- * N extends "url" ? ResponseUrl :
- * N extends "post" ? ResponsePosts :
- * N extends "count" ? ResponseCount :
- * never} ResponseEntity
- */
-/**
- * @template {RequestName} N
- * @typedef {N extends "count" ? ResponseCount : ResponseEntity<N>[]} DBResponse
-*/
-/**
- * @template {RequestName} N
- * @typedef {object} RequestPromise
- * @prop {N} type
- * @prop {string} item
- * @prop {JQuery.Deferred<DBResponse<N>, any, any>} promise
- */
-
-/**
- * @type {RequestPromise<RequestName>[]}
- */
-const QUEUED_NETWORK_REQUESTS = [];
-
-const REQUEST_DATA_MATCHERS = {
-    /**
-     * Case-insensitive comparing strings
-     * @param {string} data
-     * @param {string} item
-     */
-    string: (data, item) => data.toLowerCase() === item.toLowerCase(),
-    /**
-     * Case-insensitive looking in array of strings
-     * @param {string[]} data
-     * @param {string} item
-     */
-    array: (data, item) => data
-        .map((it) => it.toLowerCase())
-        .includes(item.toLowerCase()),
-    /**
-     * Case-insensitive looking in string-array
-     * @param {string} data
-     * @param {string} item
-     */
-    string_list: (data, item) => data
-        .toLowerCase()
-        .split(" ")
-        .includes(item.toLowerCase()),
-};
-
-/** @type {{ [N in RequestName]: RequestDefinition<DBResponse<N>> }} */
-const NETWORK_REQUEST_DICT = {
-    wiki: {
-        url: "/wiki_pages",
-        fields: "title,other_names,tag[category]",
-        params (otherNamesList) {
-            return {
-                search: {
-                    other_names_include_any_lower_array: otherNamesList,
-                    is_deleted: false,
-                },
-                only: this.fields,
-            };
-        },
-        matches (data, item) {
-            return REQUEST_DATA_MATCHERS.array(data.other_names, item);
-        },
-    },
-    artist: {
-        url: "/artists",
-        fields: "id,name,is_banned,other_names,urls[url,is_active]",
-        params (nameList) {
-            return {
-                search: {
-                    name_lower_comma: nameList.join(","),
-                    is_active: true,
-                },
-                only: this.fields,
-            };
-        },
-        matches (data, item) {
-            return REQUEST_DATA_MATCHERS.string(data.name, item);
-        },
-    },
-    tag: {
-        url: "/tags",
-        fields: "name,category,post_count",
-        params (nameList) {
-            return {
-                search: {
-                    name_lower_comma: nameList.join(","),
-                },
-                only: this.fields,
-            };
-        },
-        filter: (items) => items.filter((item) => item.post_count > 0),
-        matches (data, item) {
-            return REQUEST_DATA_MATCHERS.string(data.name, item);
-        },
-    },
-    alias: {
-        url: "/tag_aliases",
-        fields: "antecedent_name,consequent_tag[name,category,post_count]",
-        params (nameList) {
-            return {
-                search: {
-                    antecedent_name_lower_comma: nameList.join(","),
-                },
-                only: this.fields,
-            };
-        },
-        matches (data, item) {
-            return REQUEST_DATA_MATCHERS.string(data.antecedent_name, item);
-        },
-    },
-    url: {
-        url: "/artists",
-        fields: "id,name,is_deleted,is_banned,other_names,urls[url,is_active]",
-        params (urlList) {
-            return {
-                search: {
-                    url_matches: urlList,
-                },
-                only: this.fields,
-            };
-        },
-        filter: (artists) => artists.filter((artist) => !artist.is_deleted),
-        matches (data, item) {
-            return REQUEST_DATA_MATCHERS.array(data.urls.map((url) => url.url), item);
-        },
-    },
-    // This can only be used as a single use and not as part a group
-    post: {
-        url: "/posts",
-        fields: [
-            "created_at",
-            "has_visible_children",
-            "id",
-            "is_flagged",
-            "is_pending",
-            "is_deleted",
-            "is_banned",
-            "parent_id",
-            "media_asset[id,file_ext,file_size,image_width,image_height,duration,variants]",
-            "rating",
-            "source",
-            "tag_string_general",
-            "tag_string_character",
-            "tag_string_copyright",
-            "tag_string_artist",
-            "tag_string_meta",
-        ].join(","),
-        params (tagList) {
-            const [tag, page] = tagList[0].split(" ");
-            return {
-                // As this is called immediately and as a single use, only pass the first tag
-                tags: `${SHOW_DELETED ? "status:any" : "-status:deleted"} ${tag}`,
-                page,
-                only: this.fields,
-            };
-        },
-        matches (data, item) {
-            return REQUEST_DATA_MATCHERS.string_list(data.tag_string_artist, item.split(" ")[0]);
-        },
-        limit: ARTIST_POST_PREVIEW_LIMIT,
-    },
-    count: {
-        url: "/counts/posts",
-        fields: "",
-        params: (tags) => ({ tags: tags.join(" ") }),
-        matches: () => true,
-    },
-};
-
 const debuglog = DEBUG ? console.log.bind(console, "[Cage Helper]:") : () => {};
 
 /** @param {object[]} args */
@@ -1228,7 +850,6 @@ function naturalCompare (s1, s2) {
     return parts1.length - parts2.length;
 }
 
-// https://github.com/danbooru/danbooru/blob/69dc86865679f8affc31547b57c3af6c5406a827/app/models/artist_url.rb#L97
 /* spell-checker: disable */
 const SITE_ORDER = [
     "Pixiv",
@@ -1292,7 +913,6 @@ const SITE_ORDER = [
 ];
 
 const SITE_RULES = [
-    // https://github.com/danbooru/danbooru/blob/d72eeb8b5054c6646f25663c7b1fc3991d4f6111/app/logical/source/url.rb#L32
 
     // Fanbox, Pixiv Sketch, Booth must be before Pixiv
     { name: "Fanbox", domain: "fanbox.cc" },
@@ -1323,7 +943,6 @@ const SITE_RULES = [
     { name: "Carrd", tld: "carrd.co" },
     { name: "Carrd", tld: "crd.co" },
     { name: "Ci-En", domain: "ci-en.net" },
-    { name: "Danbooru", domain: "donmai.us" },
     { name: "Deviant Art", domain: "deviantart.com" },
     { name: "Deviant Art", domain: "fav.me" },
     { name: "Deviant Art", domain: "sta.sh" },
@@ -1358,7 +977,6 @@ const SITE_RULES = [
     { name: "Toyhouse", domain: "toyhou.se" },
     { name: "Weibo", domain: "sinaimg.cn" },
 
-    // https://github.com/danbooru/danbooru/blob/a9593dda98db89576278defc06eb20650faa784d/app/logical/source/url/null.rb#L10
     { name: "7-Eleven MyShip", hostname: "myship.7-11.com.tw" },
     { name: "AllMyLinks", domain: "allmylinks.com" },
     { name: "Anime News Network", domain: "animenewsnetwork.com" },
@@ -1474,7 +1092,7 @@ const SITE_RULES = [
     { name: "Youtube", domain: "youtu.be" },
 
     // Known sites without specific rules
-    // https://github.com/danbooru/danbooru/tree/22e1b4d3bf0a8776dbac282f4e3a83d62facc537/public/images
+
     { name: "4chan" },
     { name: "Afdian" },
     { name: "Aibooru" },
@@ -1687,293 +1305,6 @@ function getSiteDisplayDomain (siteUrl) {
     return domain || tld || hostname;
 }
 
-const SITE_ICON_FOLDER = "https://raw.githubusercontent.com/danbooru/danbooru/22e1b4d3bf0a8776dbac282f4e3a83d62facc537/public/images/";
-
-/**
- * Try to resolve the site icon
- * @param {string} siteName Site name in SITE_RULES
- * @param {string} url Site url
- * @returns {Promise<string|null>}
- */
-function getSiteIconUrl (siteName, url) {
-    if (SITE_RULES.every((site) => site.name !== siteName)) {
-        return new Promise((resolve) => {
-            GM.xmlHttpRequest({
-                method: "GET",
-                url: `https://icons.duckduckgo.com/ip3/${new URL(url).hostname}.ico`,
-                responseType: "blob",
-                onload: (xhr) => {
-                    // for unresolved icons the response is 404 + fallback icon
-                    if (xhr.status === 200) {
-                        resolve(window.URL.createObjectURL(xhr.response));
-                    } else {
-                        resolve(null);
-                    }
-                },
-            });
-        });
-    }
-    const fileName = siteName.toLowerCase().replaceAll(/[^\w.]/g, "-");
-    return getImage(`${SITE_ICON_FOLDER}${fileName}-logo.png`);
-}
-
-const getSiteIconUrlMemoized = _.memoize(getSiteIconUrl, memoizeKey);
-
-/**
- * @param {string} siteUrl
- * @see https://github.com/danbooru/danbooru/blob/848c8fa8e9ecfc46e8c9588ab055e7d5cf4f5de0/app/models/artist_url.rb#L75
- */
-function isSecondaryUrl (siteUrl) {
-    return [
-        /pixiv\.net\/stacc/i,
-        /pixiv\.net\/fanbox/i,
-        /twitter\.com\/intent/i,
-        /(www|com|dic)\.nicovideo\.jp/i,
-        /pawoo\.net\/web\/accounts/i,
-        /misskey\.(io|art|design)\/users/i,
-        /inkbunny\.net\/user\.php/i,
-        /bsky\.app\/profile\/did:/i,
-    ].some((rule) => rule.test(siteUrl));
-}
-
-/**
- * Get a resource url
- * TM always returns the resource as base64 while other script managers use blob by default.
- * Although blob is more efficient, it is affected by CORS.
- * @param {string} name The `@resource` name
- * @param {boolean} [asBase64] Force base64 format
- */
-function getResourceUrl (name, asBase64 = false) {
-    return /** @type {(name:string, asBlob:boolean)=>string} */(GM_getResourceURL)(
-        name,
-        !asBase64 && !DOMAIN_USES_CSP,
-    );
-}
-
-/**
- * Get the image as blob-link in CORS-safe way
- * @param {string} imageUrl
- * @returns {Promise<string>}
- */
-function getImage (imageUrl) {
-    return new Promise((resolve) => {
-        GM.xmlHttpRequest({
-            method: "GET",
-            url: imageUrl,
-            responseType: "blob",
-            onload: ({ response }) => resolve(window.URL.createObjectURL(response)),
-        });
-    });
-}
-
-/** @type {Record<string, {error:number}>} */
-const networkErrors = {};
-
-/**
- * Checks whether the number of failed requests to the domain reached the limit
- * @param {string} domain The domain to check
- * @param {boolean} logError Increase the number of errors
- */
-function tooManyNetworkErrors (domain, logError = false) {
-    const data = networkErrors[domain] ?? (networkErrors[domain] = { error: 0 });
-
-    if (logError) {
-        console.log("[Cage Helper]: Total errors:", data.error);
-        data.error += 1;
-    }
-    if (data.error < MAX_NETWORK_ERRORS) return false;
-    if (logError) {
-        if (data.error === MAX_NETWORK_ERRORS) {
-            setTimeout(() => {
-                console.log("[Cage Helper]: Errors reset");
-                data.error = 0;
-            }, RETRY_REQUEST_INTERVAL);
-        }
-        console.error(
-            "[Cage Helper]: Maximum number of errors exceeded",
-            MAX_NETWORK_ERRORS,
-            "for",
-            domain,
-        );
-    }
-    return true;
-}
-
-/**
- * @template {RequestName} T
- * @param {T} type
- * @param {string} item
- * @returns {RequestPromise<T>["promise"]}
- */
-function queueNetworkRequest (type, item) {
-    const request = {
-        type,
-        item,
-        promise: /** @type {RequestPromise<T>["promise"]} */($.Deferred()),
-    };
-    QUEUED_NETWORK_REQUESTS.push(request);
-    return request.promise;
-}
-
-/** @type {typeof queueNetworkRequest} */
-const queueNetworkRequestMemoized = _.memoize(queueNetworkRequest, memoizeKey);
-
-function intervalNetworkHandler () {
-    if (QUEUED_NETWORK_REQUESTS.length === 0) return;
-    if (!navigator.onLine) {
-        if (DISPLAY_NETWORK_ERRORS) {
-            showMessage("No Internet connection");
-        }
-        return;
-    }
-    if (tooManyNetworkErrors(new URL(BOORU).hostname)) return;
-
-    const types = /** @template {RequestName} T @type {T[]} */(Object.keys(NETWORK_REQUEST_DICT));
-    for (const type of types) {
-        const requests = QUEUED_NETWORK_REQUESTS.filter((request) => (request.type === type));
-        if (requests.length <= 0) continue; // eslint-disable-line no-continue
-
-        const requestTools = NETWORK_REQUEST_DICT[type];
-        const url = `${BOORU}${requestTools.url}.json`;
-        const limitParam = { limit: requestTools.limit ?? API_LIMIT };
-        if (type === "count") {
-            for (const request of requests) {
-                const typeParam = requestTools.params([request.item]);
-                const params = Object.assign(typeParam, limitParam, CACHE_PARAM);
-                getLong(url, params, [request], requestTools).catch(() => {
-                    // in case of error return the request to the queue
-                    QUEUED_NETWORK_REQUESTS.push(request);
-                });
-            }
-        } else {
-            const typeParam = requestTools.params(requests.map((request) => request.item));
-            const params = Object.assign(typeParam, limitParam, CACHE_PARAM);
-            getLong(url, params, requests, requestTools).catch(() => {
-                // in case of error return requests to the queue
-                QUEUED_NETWORK_REQUESTS.push(...requests);
-            });
-        }
-    }
-    // Clear the queue once all network requests have been sent
-    QUEUED_NETWORK_REQUESTS.length = 0;
-}
-
-/** @typedef {{ [k: string]: string|number|boolean|string[]|UrlParams}} UrlParams */
-
-/**
- * @template {RequestName} T
- * @param {string} url
- * @param {UrlParams} params
- * @param {RequestPromise<RequestName>[]} requests
- * @param {RequestDefinition<DBResponse<T>>} tools
- */
-async function getLong (url, params, requests, tools) {
-    // Default to GET requests
-    let method = "get";
-    let finalParams = params;
-    if ($.param(params).length > MAXIMUM_URI_LENGTH) {
-        // Use POST requests only when needed
-        finalParams = Object.assign(finalParams, { _method: "get" });
-        method = "post";
-    }
-
-    /** @type {DBResponse<T>} */
-    let resp = await makeRequest(method, url, finalParams);
-    // Do any necessary filtering after the network request completes
-    if (tools.filter) resp = tools.filter(resp);
-
-    if (!Array.isArray(resp)) {
-        for (const request of requests) {
-            request.promise.resolve(resp);
-        }
-        return;
-    }
-
-    /** @type {Set<ResponseEntity<RequestName>>} */
-    const unusedResp = new Set(resp);
-    for (const request of requests) {
-        const found = /** @type {DBResponse<T>} */ (resp.filter((data) => {
-            if (tools.matches(/** @type {any} */(data), request.item)) {
-                unusedResp.delete(data);
-                return true;
-            }
-            return false;
-        }));
-        // Fulfill the promise which returns the results to the function that queued it
-        request.promise.resolve(found);
-    }
-    if (unusedResp.size > 0) {
-        debuglog("Unused results found:", [...unusedResp.values()]);
-    }
-}
-
-/**
- * @param {string} method
- * @param {string} url
- * @param {UrlParams} data
- */
-async function makeRequest (method, url, data) {
-    const sleepHalfSecond = () => new Promise((resolve) => { setTimeout(resolve, 500); });
-    const domain = new URL(url).hostname;
-    if (tooManyNetworkErrors(domain)) {
-        throw new Error(`${domain} had too many network errors`);
-    }
-    let status = -1;
-    let statusText = "";
-
-    for (let i = 0; i < MAX_NETWORK_RETRIES; i++) {
-        try {
-            // eslint-disable-next-line no-await-in-loop
-            const resp = await new Promise((resolve, reject) => {
-                const post = method === "post";
-                const encoded = $.param(data);
-                GM_xmlhttpRequest({
-                    method: post ? "POST" : "GET",
-                    url: post ? url : `${url}${url.includes("?") ? "&" : "?"}${encoded}`,
-                    ...(post ? { data: encoded, headers: { "Content-Type": "application/x-www-form-urlencoded" } } : {}),
-                    nocache: i !== 0,
-                    timeout: 10000,
-                    onload: response => {
-                        if (response.status < 200 || response.status >= 300) { reject(response); return; }
-                        try { resolve(JSON.parse(response.responseText)); }
-                        catch { reject({ status: response.status, statusText: "Invalid JSON" }); }
-                    },
-                    onerror: () => reject({ status: 0, statusText: "NetworkError" }),
-                    ontimeout: () => reject({ status: 0, statusText: "Timeout" }),
-                    onabort: () => reject({ status: 0, statusText: "Aborted" }),
-                });
-            });
-            showMessage("");
-            return resp;
-        } catch (error) {
-            tooManyNetworkErrors(domain, true);
-            ({ status, statusText } = /** @type {XMLHttpRequest} */(error));
-            console.error(
-                "[Cage Helper]: Failed try #",
-                i + 1,
-                "\nURL:",
-                url,
-                "\nParameters:",
-                data,
-                "\nHTTP Error:",
-                status,
-                statusText,
-            );
-            // eslint-disable-next-line no-await-in-loop
-            await sleepHalfSecond();
-        }
-    }
-    const errorMsg = (!status || statusText?.startsWith("NetworkError"))
-        ? `Failed to connect to ${domain}`
-        : (status >= 500
-            ? `Bad response from ${domain}: ${status} ${statusText}`
-            : `Invalid response from ${domain}: ${status} ${statusText}`);
-    if (DISPLAY_NETWORK_ERRORS) {
-        showMessage(errorMsg);
-    }
-    throw new Error(errorMsg);
-}
-
 /**
  * Checks whether the url is normalized and optionally normalizes
  * @typedef {object} UrlNormalizer
@@ -1984,7 +1315,7 @@ async function makeRequest (method, url, data) {
  */
 
 /**
- * Converts URLs to the same format used by the URL column on Danbooru
+ * Normalizes URLs for profile matching
  * @param {string} targetUrl
  * @param {Record<string, UrlNormalizer>} normalizers
  * @param {number} [depth]
@@ -2162,7 +1493,7 @@ const NORMALIZE_PROFILE_URL = {
 };
 
 /**
- * Converts URLs to the same format used by the URL column on Danbooru
+ * Normalizes URLs for profile matching
  * @param {string} profileUrl
  * @returns {string}
  */
@@ -2295,7 +1626,6 @@ function splitUrl (url) {
 }
 
 /**
- * Based on `page_url` methods in https://github.com/danbooru/danbooru/tree/master/app/logical/source/url
  * @satisfies {Record<string, UrlNormalizer["normalize"]>}
  */
 const SOURCE_NORMALIZER = {
@@ -2917,7 +2247,7 @@ const NORMALIZE_SOURCE_URL = {
 };
 
 /**
- * Converts URLs to the same format used by the URL column on Danbooru
+ * Normalizes URLs for profile matching
  * @param {string} sourceUrl
  * @returns {string}
  */
@@ -2927,117 +2257,6 @@ function normalizeSourceURL (sourceUrl) {
         console.warn("[Cage Helper]:", error);
     }
     return url;
-}
-
-/** @typedef {{name:string, prettyName:string, category:number}} TranslatedTag */
-
-/**
- * Translate a regular tag on the given element
- * @param {HTMLElement} target The element to attach translation
- * @param {string} tagName The tag name to translate
- * @param {TranslationOptionsFull} options Translation options
- */
-async function translateTag (target, tagName, options) {
-    if (USE_CAGE) return;
-    if (!tagName) return;
-
-    const normalizedTag = tagName
-        .normalize("NFKC")
-        .replace(/^#/, "")
-        .trim()
-        .replaceAll(/\s/g, "_"); // Wiki other names cannot contain spaces
-
-    /* Don't search for empty tags. */
-    if (normalizedTag.length === 0) {
-        return;
-    }
-
-    const wikiPages = await queueNetworkRequestMemoized("wiki", normalizedTag);
-
-    /** @type {TranslatedTag[]} */
-    let tags = [];
-    if (wikiPages.length > 0) {
-        tags = wikiPages
-            // Ignore wiki pages of non-tags
-            .filter(({ tag }) => tag)
-            .map(({ title, tag }) => ({
-                name: title,
-                prettyName: title.replaceAll("_", " "),
-                category: tag.category,
-            }));
-    // `normalizedTag` consists of only ASCII characters except percent, asterisks, and comma
-    } else if (/^[\u0020-\u0024\u0026-\u0029+\u002D-\u007F]+$/.test(normalizedTag)) {
-        // The server is already converting the values to
-        // lowercase on its end so no need to do it here
-        let rawTags = await queueNetworkRequestMemoized("tag", normalizedTag);
-        if (rawTags.length === 0) {
-            const aliases = await queueNetworkRequestMemoized("alias", normalizedTag);
-            rawTags = aliases.map((alias) => alias.consequent_tag);
-        }
-        tags = rawTags.map((tag) => ({
-            name: tag.name,
-            prettyName: tag.name.replaceAll("_", " "),
-            category: tag.category,
-        }));
-    }
-
-    if (tags.length === 0) {
-        debuglog(`No translation for "${normalizedTag}", rule "${options.ruleName}"`);
-        return;
-    }
-
-    addDanbooruTags($(target), tags, options);
-}
-
-/** @type {Record<string, JQuery>} */
-const renderedTagsCache = {};
-/**
- * Attaches translations to the target element
- * @param {JQuery} $target The element to attach the translation
- * @param {TranslatedTag[]} tags Translated tags
- * @param {TranslationOptionsFull} options Translation options
- */
-function addDanbooruTags ($target, tags, options) {
-    if (tags.length === 0) return;
-
-    const {
-        onadded = null,
-        tagPosition: {
-            insertTag = TAG_POSITIONS.afterend.insertTag,
-            findTag = TAG_POSITIONS.afterend.findTag,
-        } = {},
-        ruleName,
-    } = options;
-    let { classes = "" } = options;
-    classes = `ex-translated-tags ${classes}`;
-
-    const key = tags.map((tag) => tag.name).join("");
-    if (!(key in renderedTagsCache)) {
-        renderedTagsCache[key] = $(noIndents/* HTML */`
-            <span class="${classes}">
-                ${tags.map((tag) => noIndents/* HTML */`
-                    <a class="ex-translated-tag-category-${tag.category}"
-                       href="${BOORU}/posts?tags=${encodeURIComponent(tag.name)}"
-                       target="_blank">
-                            ${_.escape(tag.prettyName)}
-                    </a>
-                `)
-                .join(", ")}
-            </span>
-        `);
-    }
-    const $tagsContainer = renderedTagsCache[key].clone().prop("className", classes);
-
-    const $duplicates = findTag($target)
-        .filter((i, el) => el.textContent?.trim() === $tagsContainer.text().trim());
-    if ($duplicates.length > 0) {
-        return;
-    }
-
-    if (DEBUG) $tagsContainer.attr("rulename", ruleName || "");
-    insertTag($target, $tagsContainer);
-
-    if (onadded) onadded($tagsContainer, options);
 }
 
 /** @typedef {{artist?:string, account?:string, site?:string, uid?:string, name?:string, aliases?:string[], softlink?:string, hardlink?:string, rip?:boolean, exists?:string|boolean, date?:number, datefailed?:number}} CageAccount */
@@ -3503,7 +2722,7 @@ async function replaceTempRefreshWithMatches ($tempRefresh, results, options) {
         const $refresh = $(refreshElement);
         if (!$refresh.parent().length) continue;
 
-        const $tempTarget = $('<span class="ex-temp-target"></span>');
+        const $tempTarget = $('<span class="ex-cage-ui-temp-target"></span>');
         $refresh.replaceWith($tempTarget);
         await addCageMatches($tempTarget, results, options);
         $tempTarget.remove();
@@ -4584,38 +3803,8 @@ async function runCageProfileAction (profileUrl, route, creation, anchor) {
  * @param {TranslationOptionsFull} options Translation options
  */
 async function translateArtistByURL (element, profileUrl, options) {
-    if (!profileUrl) return;
-
-    if (USE_CAGE) {
-        await renderCageProfile(element, profileUrl, options);
-        return;
-    }
-
-    const normalizedUrl = normalizeProfileURL(profileUrl);
-    if (!normalizedUrl) return;
-
-    const artists = await queueNetworkRequestMemoized("url", normalizedUrl);
-    if (artists.length === 0) {
-        const urls = Array.isArray(profileUrl) ? profileUrl.join(", ") : profileUrl;
-        debuglog(`No artist at "${urls}", rule "${options.ruleName}"`);
-        return;
-    }
-
-    let filteredArtists = artists;
-    if (artists.length > 1) {
-        const urlLower = normalizedUrl.toLowerCase();
-        filteredArtists = artists.filter((artist) => artist.urls.some(
-            (urlObj) => urlLower === urlObj.url.toLowerCase() && urlObj.is_active,
-        ));
-
-        if (filteredArtists.length === 0) {
-            filteredArtists = artists;
-        }
-    }
-
-    for (const artist of filteredArtists) addDanbooruArtist($(element), artist, options);
+    if (profileUrl) await renderCageProfile(element, profileUrl, options);
 }
-
 /**
  * Translate an artist on the given element using the their name
  * @param {HTMLElement} element The element to attach the translations
@@ -4625,112 +3814,38 @@ async function translateArtistByURL (element, profileUrl, options) {
 async function translateArtistByName (element, artistName, options) {
     if (!artistName) return;
 
-    if (USE_CAGE) {
-        const results = await findCageByName(artistName);
-        if (results === null && element.isConnected) {
-            if (!element.nextElementSibling?.matches(".ex-cage-name-offline")) {
-                const settingsButton = document.createElement("button");
-                settingsButton.type = "button";
-                settingsButton.className = "ex-cage-no-match-button ex-cage-name-offline";
-                settingsButton.dataset.cageState = "offline";
-                settingsButton.textContent = "⚙";
-                settingsButton.title = "Cannot reach CAGE. Open connection settings.";
-                settingsButton.setAttribute("aria-label", "CAGE connection settings");
-                settingsButton.addEventListener("click", event => {
-                    if (!event.isTrusted) return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    showSettings(true);
-                });
-                element.after(settingsButton);
-            }
-            return;
-        }
-        if (element.nextElementSibling?.matches(".ex-cage-name-offline")) element.nextElementSibling.remove();
-        const artists = results?.artists ?? [];
-        if (artists.length === 0) {
-            debuglog(`No CAGE artist "${artistName}", rule "${options.ruleName}"`);
-            return;
-        }
-        for (const artist of artists) {
-            await addCageMatches($(element), {
-                artist_accounts: artist.accounts || [],
-                unsorted_accounts: [],
-            }, options);
+    const results = await findCageByName(artistName);
+    if (results === null && element.isConnected) {
+        if (!element.nextElementSibling?.matches(".ex-cage-name-offline")) {
+            const settingsButton = document.createElement("button");
+            settingsButton.type = "button";
+            settingsButton.className = "ex-cage-no-match-button ex-cage-name-offline";
+            settingsButton.dataset.cageState = "offline";
+            settingsButton.textContent = "⚙";
+            settingsButton.title = "Cannot reach CAGE. Open connection settings.";
+            settingsButton.setAttribute("aria-label", "CAGE connection settings");
+            settingsButton.addEventListener("click", event => {
+                if (!event.isTrusted) return;
+                event.preventDefault();
+                event.stopPropagation();
+                showSettings(true);
+            });
+            element.after(settingsButton);
         }
         return;
     }
-
-    const artists = await queueNetworkRequestMemoized("artist", artistName.replaceAll(" ", "_"));
-
+    if (element.nextElementSibling?.matches(".ex-cage-name-offline")) element.nextElementSibling.remove();
+    const artists = results?.artists ?? [];
     if (artists.length === 0) {
-        debuglog(`No artist "${artistName}", rule "${options.ruleName}"`);
+        debuglog(`No CAGE artist "${artistName}", rule "${options.ruleName}"`);
         return;
     }
-
-    for (const artist of artists) addDanbooruArtist($(element), artist, options);
-}
-
-/** @type {Record<string, JQuery>} */
-const renderedArtistsCache = {};
-
-/**
- * @typedef {ResponseArtist & {
- *      prettyName: string,
- *      escapedName: string,
- *      encodedName: string,
- *  }} TranslatedArtist
- * */
-/**
- * Attach the artist's translation to the target element
- * @param {JQuery} $target The target element to attach the translation
- * @param {ResponseArtist} rawArtist The artist data
- * @param {TranslationOptionsFull} options Translation options
- */
-function addDanbooruArtist ($target, rawArtist, options) {
-    const {
-        onadded = null,
-        tagPosition: {
-            insertTag = TAG_POSITIONS.afterend.insertTag,
-            findTag = TAG_POSITIONS.afterend.findTag,
-        } = {},
-        ruleName,
-    } = options;
-    let { classes = "" } = options;
-
-    const artist = {
-        ...rawArtist,
-        prettyName: rawArtist.name.replaceAll("_", " "),
-        escapedName: _.escape(rawArtist.name.replaceAll("_", " ")),
-        encodedName: encodeURIComponent(rawArtist.name),
-    };
-
-    classes += artist.is_banned ? " ex-artist-tag ex-banned-artist-tag" : " ex-artist-tag";
-
-    const $duplicates = findTag($target)
-        .filter((i, el) => el.textContent?.trim() === artist.prettyName);
-    if ($duplicates.length > 0) {
-        return;
+    for (const artist of artists) {
+        await addCageMatches($(element), {
+            artist_accounts: artist.accounts || [],
+            unsorted_accounts: [],
+        }, options);
     }
-
-    if (!(artist.id in renderedArtistsCache)) {
-        renderedArtistsCache[artist.id] = $(noIndents/* HTML */`
-            <div class="${classes}">
-                <a href="${BOORU}/artists/${artist.id}" target="_blank">
-                    ${artist.escapedName}
-                </a>
-            </div>
-        `);
-    }
-    const $tag = renderedArtistsCache[artist.id].clone().prop("className", classes);
-    if (DEBUG) $tag.attr("rulename", ruleName || "");
-    insertTag($target, $tag);
-    addTooltip(
-        $tag.find("a")[0],
-        (tip) => buildArtistTooltip(artist, tip),
-    );
-
-    if (onadded) onadded($tag, options);
 }
 
 /** @type {(css:string) => CSSStyleSheet} */
@@ -4815,820 +3930,8 @@ function chooseBackgroundColorScheme ($element) {
     };
 }
 
-/** @type {Record<string, Promise<JQuery>>} */
-const renderedTipsCache = {};
-
-/**
- * Fills the artist tooltip with a content
- * @param {TranslatedArtist} artist The artist data
- * @param {TooltipInstance} tip The tooltip instance
- */
-async function buildArtistTooltip (artist, { tooltip, content, target }) {
-    if (!(artist.name in renderedTipsCache)) {
-        renderedTipsCache[artist.name] = buildArtistTooltipContent(artist);
-    }
-
-    if (
-        !tooltip.classList.contains("tip-dark")
-        && !tooltip.classList.contains("tip-light")
-    ) {
-        // Select theme and background color based upon the background of surrounding elements
-        const { theme, adjustedColor } = chooseBackgroundColorScheme($(target));
-        content.classList.add(`tip-content-${theme}`);
-        tooltip.classList.add(`tip-${theme}`);
-        tooltip.style.setProperty("--bg", adjustedColor);
-    }
-
-    target.classList.add("loading-data");
-    let $tipContent = await renderedTipsCache[artist.name];
-    // For correct work of CORS images must not be cloned at first displaying
-    if ($tipContent.parent().length > 0) $tipContent = $tipContent.clone(true, true);
-    // eslint-disable-next-line no-use-before-define
-    attachShadow($(content), $tipContent, ARTIST_TOOLTIP_CSS);
-    target.classList.remove("loading-data");
-}
-
-const ARTIST_TOOLTIP_CSS = /* CSS */`
-    :host {
-        --preview_has_children_color: #35c64a;
-        --preview_has_parent_color: #ccaa00;
-        --preview_deleted_color: #1e1e2c;
-        --preview_pending_color: #0075f8;
-        --preview_banned_color: #ed2426;
-    }
-    :host(.tip-content-dark) {
-        --preview_has_children_color: #35c64a;
-        --preview_has_parent_color: #fd9200;
-        --preview_deleted_color: #ababbc;
-        --preview_pending_color: #009be6;
-        --preview_banned_color: #ed2426;
-    }
-
-    article.container {
-        font-family: Verdana, Helvetica, sans-serif;
-        padding: 10px;
-    }
-
-    section {
-        margin-bottom: 15px;
-        line-height: 12.5px;
-    }
-
-    h2 {
-        font-size: 14px;
-        font-weight: bold;
-        margin-bottom: 5px;
-    }
-
-    a.artist-name {
-        font-size: 20px;
-    }
-
-    .post-count {
-        color: #888;
-        margin-left: 3px;
-    }
-
-    ul.other-names {
-        margin-top: 5px;
-        line-height: 24px;
-        padding: 0px;
-        max-height: 48px;
-    }
-
-    ul.other-names li {
-        display: inline-block;
-    }
-
-    ul.other-names li a {
-        background-color: rgba(128,128,128,0.2);
-        padding: 3px 5px;
-        margin: 0 2px;
-        border-radius: 3px;
-        white-space: nowrap;
-    }
-
-    section.urls ul {
-        padding: 0px;
-        max-height: 145px;
-        line-height: 1.5em;
-    }
-
-    section.urls ul ::marker {
-        font-size: 10px;
-    }
-
-    section.urls ul li.artist-url-inactive a {
-        color: red;
-        text-decoration: underline;
-        text-decoration-style: dotted;
-    }
-    :host(.tip-content-dark) section.urls ul li.artist-url-inactive a {
-        color: red;
-        text-decoration: underline;
-        text-decoration-style: dotted;
-    }
-    .artist-url-icon {
-        display: inline-block;
-        width: 1.5em;
-    }
-    .artist-url-icon * {
-        width: 1.5em;
-        fill: currentColor;
-        vertical-align: middle;
-    }
-
-
-    /* Basic styles taken from Danbooru */
-    a:link, a:visited {
-        color: #0075f8;
-        text-decoration: none;
-    }
-    a:hover {
-        color: #8caaff;
-    }
-    a.tag-category-artist {
-        color: #c00004;
-    }
-    a.tag-category-artist:hover {
-        color: #ed2426;
-    }
-    :host(.tip-content-dark) a:link, :host(.tip-content-dark) a:visited {
-        color: #009be6;
-    }
-    :host(.tip-content-dark) a:hover {
-        color: #4bb4ff;
-    }
-    :host(.tip-content-dark) a.tag-category-artist {
-        color: #ff8a8b;
-    }
-    :host(.tip-content-dark) a.tag-category-artist:hover {
-        color: #ffc3c3;
-    }
-
-
-    /* Thumbnail styles taken from Danbooru */
-    article.post-preview {
-        /*height: 184px;*/
-        width: 184px;
-        margin: 0 10px 10px 0;
-        float: left;
-        overflow: hidden;
-        text-align: center;
-        position: relative;
-    }
-    article.post-preview:nth-child(3n),
-    article.post-preview:last-child {
-        margin: 0 2px 10px 0;
-    }
-
-    article.post-preview a.post-link {
-        margin: auto;
-        border: 2px solid transparent;
-        display: inline-block;
-    }
-
-    article.post-preview.post-status-has-children a {
-        border-color: var(--preview_has_children_color);
-    }
-
-    article.post-preview.post-status-has-parent a {
-        border-color: var(--preview_has_parent_color);
-    }
-
-    article.post-preview.post-status-has-children.post-status-has-parent a {
-        border-color: var(--preview_has_children_color)
-                      var(--preview_has_parent_color)
-                      var(--preview_has_parent_color)
-                      var(--preview_has_children_color);
-    }
-
-    article.post-preview.post-status-deleted a {
-        border-color: var(--preview_deleted_color);
-    }
-
-    article.post-preview.post-status-has-children.post-status-deleted a {
-        border-color: var(--preview_has_children_color)
-                      var(--preview_deleted_color)
-                      var(--preview_deleted_color)
-                      var(--preview_has_children_color);
-    }
-
-    article.post-preview.post-status-has-parent.post-status-deleted a {
-        border-color: var(--preview_has_parent_color)
-                      var(--preview_deleted_color)
-                      var(--preview_deleted_color)
-                      var(--preview_has_parent_color);
-    }
-
-    article.post-preview.post-status-has-children.post-status-has-parent.post-status-deleted a {
-        border-color: var(--preview_has_children_color)
-                      var(--preview_deleted_color)
-                      var(--preview_deleted_color)
-                      var(--preview_has_parent_color);
-    }
-
-    article.post-preview.post-status-pending a,
-    article.post-preview.post-status-flagged a {
-        border-color: var(--preview_pending_color);
-    }
-
-    article.post-preview.post-status-has-children.post-status-pending a,
-    article.post-preview.post-status-has-children.post-status-flagged a {
-        border-color: var(--preview_has_children_color)
-                      var(--preview_pending_color)
-                      var(--preview_pending_color)
-                      var(--preview_has_children_color);
-    }
-
-    article.post-preview.post-status-has-parent.post-status-pending a,
-    article.post-preview.post-status-has-parent.post-status-flagged a {
-        border-color: var(--preview_has_parent_color)
-                      var(--preview_pending_color)
-                      var(--preview_pending_color)
-                      var(--preview_has_parent_color);
-    }
-
-    article.post-preview.post-status-has-children.post-status-has-parent.post-status-pending a,
-    article.post-preview.post-status-has-children.post-status-has-parent.post-status-flagged a {
-        border-color: var(--preview_has_children_color)
-                      var(--preview_pending_color)
-                      var(--preview_pending_color)
-                      var(--preview_has_parent_color);
-    }
-
-    article.post-preview.post-status-banned a {
-        border-color: var(--preview_banned_color);
-    }
-
-    article.post-preview.post-status-has-children.post-status-banned a {
-        border-color: var(--preview_has_children_color)
-                      var(--preview_banned_color)
-                      var(--preview_banned_color)
-                      var(--preview_has_children_color);
-    }
-
-    article.post-preview.post-status-has-parent.post-status-banned a {
-        border-color: var(--preview_has_parent_color)
-                      var(--preview_banned_color)
-                      var(--preview_banned_color)
-                      var(--preview_has_parent_color);
-    }
-
-    article.post-preview.post-status-has-children.post-status-has-parent.post-status-banned a {
-        border-color: var(--preview_has_children_color)
-                      var(--preview_banned_color)
-                      var(--preview_banned_color)
-                      var(--preview_has_parent_color);
-    }
-
-    article.post-preview img {
-        display: block;
-    }
-
-    article.post-preview .post-icon {
-        position: absolute;
-        top: 0;
-        left: 0;
-        color: white;
-        background-color: rgba(0,0,0,0.7);
-        border-radius: 4px;
-        font-size: 11px;
-        font-family: "Arial", "Helvetica", sans-serif;
-        line-height: 1em;
-        padding: 2px 4px;
-        margin: 2px;
-        display: flex;
-        align-items: center;
-        gap: 0.5ch;
-        z-index: 1;
-    }
-    article.post-preview .post-icon.ai-icon {
-        left: auto;
-        right: 0;
-    }
-    article.post-preview .post-icon * {
-        height: 1em;
-        line-height: 1em;
-        fill: currentColor;
-        vertical-align: middle;
-    }
-    article.post-preview .post-icon .animation-icon {
-        font-weight: bold;
-    }
-    article.post-preview .post-icon .ai-generated {
-        color: red;
-        font-weight: bold;
-        margin-bottom: -1px;
-    }
-    article.post-preview .post-icon .ai-assisted {
-        color: orange;
-        margin-bottom: -1px;
-        margin-left: -1px;
-    }
-
-    div.post-pager {
-        display: flex;
-        align-items: stretch;
-        gap: 3px;
-    }
-    div.post-pager.loading {
-        opacity: 0.5;
-        cursor: wait;
-    }
-    div.post-pager.loading a {
-        cursor: progress;
-    }
-    div.post-pager .btn {
-        width: 12px;
-        flex-shrink: 0;
-        cursor: pointer;
-        display: flex;
-        align-items: center;
-    }
-    div.post-pager .btn.disabled {
-        opacity: 0.5;
-        cursor: default;
-    }
-    div.post-pager.loading .btn {
-        cursor: inherit;
-    }
-    div.post-pager .btn:last-child {
-        justify-content: flex-end;
-    }
-    div.post-pager .btn:hover {
-        background: #8884;
-        border-radius: 3px;
-    }
-
-
-    div.post-list {
-        display: grid;
-        grid-template-columns: repeat(3, auto);
-        grid-auto-rows: max-content;
-        max-height: 422px;
-        margin-right: auto;
-        flex-grow: 1;
-    }
-    div.post-list:empty::after {
-        content: "No posts here";
-        text-align: center;
-        grid-column: 1/4;
-    }
-
-    article.post-preview a {
-        position: relative;
-        display: inline-block;
-        /*height: 184px;*/
-        overflow: hidden;
-    }
-
-    article.post-preview img {
-        margin-bottom: -2px;
-    }
-
-    article.post-preview p {
-        text-align: center;
-        margin: 0 0 2px 0;
-        letter-spacing: -0.1px;
-    }
-
-    article.post-preview p a {
-        display: inline;
-    }
-
-    article.post-preview.blur-post img {
-        filter: blur(10px);
-    }
-
-    article.post-preview.blur-post:hover img {
-        filter: blur(0px);
-        transition: filter 1s 0.5s;
-    }
-
-    .scrollable {
-        overflow-y: auto;
-        overflow-x: hidden;
-        /* Firefox */
-        scrollbar-color: rgba(128,128,128,0.4) rgba(128,128,128,0.2);
-        scrollbar-width: thin;
-    }
-    .scrollable::-webkit-scrollbar {
-        width: 6px;
-    }
-
-    .scrollable::-webkit-scrollbar-track {
-        background-color: rgba(128,128,128,0.2);
-        border-radius: 6px;
-    }
-
-    .scrollable::-webkit-scrollbar-thumb {
-        background-color: rgba(128,128,128,0.4);
-        border-radius: 6px;
-    }
-
-    .settings-icon {
-        position:absolute;
-        top: 10px;
-        right: 10px;
-        width: 16px;
-        height: 16px;
-        cursor: pointer;
-    }
-    .settings-icon path {
-        fill: #888;
-    }
-`;
-
-/**
- * Builds artist tooltip content
- * @param {TranslatedArtist} artist The artist data
- */
-async function buildArtistTooltipContent (artist) {
-    const status = SHOW_DELETED ? "status:any" : "-status:deleted";
-    const rating = ["https://safebooru.donmai.us", "https://donmai.moe/"].includes(BOORU)
-        ? "rating:g"
-        : "";
-
-    const waitPosts = queueNetworkRequestMemoized("post", `${artist.name} 1`);
-    const waitTotalPostCount = queueNetworkRequestMemoized("count", `${artist.name} status:any`);
-    const waitVisiblePostCount = artist.is_banned
-        ? Promise.resolve({ counts: { posts: 0 } })
-        : queueNetworkRequestMemoized("count", `${artist.name} ${status} ${rating}`.trim());
-
-    // Process the queue immediately
-    intervalNetworkHandler();
-    const [
-        { counts: { posts: visiblePostsCount } } = { counts: { posts: 0 } },
-        { counts: { posts: totalPostsCount } } = { counts: { posts: 0 } },
-        posts,
-    ] = await Promise.all([waitVisiblePostCount, waitTotalPostCount, waitPosts]);
-
-    const otherNames = artist.other_names
-        .filter(String)
-        .sort()
-        .map((otherName) => noIndents/* HTML */`
-            <li>
-                <a href="${BOORU}/artists?search[name]=${encodeURIComponent(otherName)}"
-                   target="_blank">
-                    ${_.escape(otherName.replaceAll("_", " "))}
-                </a>
-            </li>
-        `)
-        .join("");
-
-    const nextBtnClass = visiblePostsCount <= ARTIST_POST_PREVIEW_LIMIT ? "disabled" : "";
-    const lastPage = Math.ceil(visiblePostsCount / ARTIST_POST_PREVIEW_LIMIT);
-    const $content = $(noIndents/* HTML */`
-        <article class="container" part="container">
-            <button type="button" class="settings-icon" aria-label="Settings" title="Settings">⚙</button>
-            <section class="header">
-                <a class="artist-name tag-category-artist"
-                   href="${BOORU}/artists/${artist.id}"
-                   target="_blank">
-                    ${_.escape(artist.prettyName)}
-                </a>
-                <span class="post-count">
-                    ${visiblePostsCount}
-                    ${totalPostsCount === visiblePostsCount ? "" : `(${totalPostsCount})`}
-                </span>
-
-                <ul class="other-names scrollable" part="other-names">
-                    ${otherNames}
-                </ul>
-            </section>
-            <section class="urls">
-                <h2>
-                    URLs
-                    (<a href="${BOORU}/artists/${artist.id}/edit" target="_blank">edit</a>)
-                </h2>
-                <ul class="scrollable" part="url-list"></ul>
-            </section>
-            <section class="posts">
-                <h2>
-                    Posts
-                    <a href="${BOORU}/posts?tags=${artist.encodedName}+${status}" target="_blank">
-                        »
-                    </a>
-                </h2>
-                <div class="post-pager"
-                    data-tag="${artist.encodedName}"
-                    data-page="1"
-                    data-last-page="${lastPage}"
-                >
-                    <div class="btn disabled">&lt;</div>
-                    <div class="post-list scrollable" part="post-list"></div>
-                    <div class="btn ${nextBtnClass}">&gt;</div>
-                </div>
-            </section>
-        </article>
-    `);
-    $content.find(".urls ul").append(...buildArtistUrls(artist));
-    $content.find(".post-list")
-        // prevent width change on posts pagination
-        .css("width", `${Math.min(visiblePostsCount, ARTIST_POST_PREVIEW_LIMIT, 3) * 194 - 8}px`)
-        .append(...posts.map(buildPostPreview));
-    $content.find(".settings-icon").click(showSettings);
-    $content.find(".btn").click(loadNextPage);
-    return $content;
-}
-
-/**
- * Format artist urls
- * @param {TranslatedArtist} artist The artist data
- */
-function buildArtistUrls (artist) {
-    const artistUrls = _(artist.urls)
-        .chain()
-        .uniq("url")
-        .map((artistUrl) => ({ ...artistUrl, siteName: getSiteName(artistUrl.url) }))
-        // @ts-expect-error - incorrect definition in library
-        .sort((u1, u2) => naturalCompare(u1.url, u2.url))
-        .sortBy((artistUrl) => isSecondaryUrl(artistUrl.url))
-        .sortBy((artistUrl) => getSiteDisplayDomain(artistUrl.url))
-        .sortBy((artistUrl) => getSitePriority(artistUrl.siteName))
-        .sortBy((artistUrl) => !artistUrl.is_active);
-
-    return artistUrls
-        .map((artistUrl) => {
-            const normalizedUrl = artistUrl.url.replace(/\/$/, "");
-            const urlClass = artistUrl.is_active ? "artist-url-active" : "artist-url-inactive";
-            const iconUrl = getSiteIconUrlMemoized(artistUrl.siteName, artistUrl.url);
-
-            const item = $(noIndents/* HTML */`
-                <li class="${urlClass}">
-                    <a href="${normalizedUrl}" target="_blank">
-                        <span class="artist-url-icon"></span> ${_.escape(normalizedUrl)}
-                    </a>
-                </li>
-            `);
-
-            iconUrl?.then((url) => {
-                item.find(".artist-url-icon").append(
-                    // we have to insert globe_icon as is because it's svg and we style it
-                    url ? `<img src="${url}">` : GM_getResourceText("globe_icon"),
-                );
-            });
-            return item;
-        })
-        .value();
-}
-
-/**
- * Format time in relative form
- * @param {number|string} time Timestamp
- */
-function timeToAgo (time) {
-    const interval = new Date(Date.now() - new Date(time).getTime());
-    if (interval.getTime() < 60_000) return "less than a minute ago";
-    const ranks = [{
-        value: interval.getUTCFullYear() - 1970,
-        unit: "year",
-    }, {
-        value: interval.getUTCMonth(),
-        unit: "month",
-    }, {
-        value: interval.getUTCDate() - 1,
-        unit: "day",
-    }, {
-        value: interval.getUTCHours(),
-        unit: "hour",
-    }, {
-        value: interval.getUTCMinutes(),
-        unit: "minute",
-    }];
-    const rank = ranks.find(({ value }) => value);
-    if (rank?.value) {
-        return `${rank.value} ${rank.unit}${rank.value > 1 ? "s" : ""} ago`;
-    }
-    return "∞ ago";
-}
-
-/**
- * Format time in MM:SS format
- * @param {number} seconds
- */
-function formatDuration (seconds) {
-    const sec = Math.round(seconds) || 1;
-
-    const mm = Math.floor(sec / 60 % 60);
-    const ss = String(sec % 60).padStart(2, "0");
-
-    return `${mm}:${ss}`;
-}
-
-/**
- * Format file size in CI units
- * @param {number} bytes
- * @see https://stackoverflow.com/questions/15900485
- */
-function formatBytes (bytes) {
-    const sizes = ["Bytes", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"];
-    const i = Math.floor(Math.log(bytes) / Math.log(1024));
-    return `${Number.parseFloat((bytes / (1024 ** i)).toFixed(2))} ${sizes[i]}`;
-}
-
-/**
- * Format the post tags
- * @param {ResponsePosts} post The post data
- */
-function formatTagString (post) {
-    return _([
-        post.tag_string_artist,
-        post.tag_string_copyright,
-        post.tag_string_character,
-        post.tag_string_meta,
-        post.tag_string_general,
-    ])
-        .chain()
-        .compact()
-        .map(_.escape)
-        .join("\n")
-        .value();
-}
-
-/**
- * Format the post image info
- * @param {ResponsePosts} post The post data
- */
-function formatImageInfo (post) {
-    if (![
-        post.media_asset.file_size,
-        post.media_asset.image_width,
-        post.media_asset.image_height,
-    ].every(_.isFinite)) {
-        return "";
-    }
-    return `${formatBytes(post.media_asset.file_size)}
-        .${post.media_asset.file_ext},
-        <a href="${BOORU}/media_assets/${post.media_asset.id}">
-            ${post.media_asset.image_width}x${post.media_asset.image_height}
-        </a>`;
-}
-
-/**
- * Extract the post preview info
- * @param {ResponsePosts} post The post data
- */
-function getPostPreview (post) {
-    const hiDpi = window.devicePixelRatio > 1;
-    const size = hiDpi ? "360x360" : "180x180";
-    const scale = hiDpi ? 0.5 : 1;
-    const previewAsset = post.media_asset.variants?.find((variant) => variant.type === size);
-
-    const info = previewAsset
-        ? {
-            url: previewAsset.url,
-            safeUrl: /** @type {Promise<string>|null} */(null),
-            width: previewAsset.width * scale,
-            height: previewAsset.height * scale,
-        }
-        : {
-            url: post.media_asset.file_ext === "swf"
-                ? `${BOORU}/images/flash-preview.png`
-                : `https://cdn.donmai.us/images/download-preview.png`,
-            safeUrl: /** @type {Promise<string>|null} */(null),
-            width: 180,
-            height: 180,
-        };
-
-    if (DOMAIN_USES_CSP) {
-        info.safeUrl = getImage(info.url);
-        // transparent 1x1 image
-        info.url = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
-    }
-    return info;
-}
-
-/**
- * Get icons for a post
- * @param {ResponsePosts} post The post data
- */
-function buildPostIcons (post) {
-    const hasSound = /\bsound\b/.test(post.tag_string_meta);
-    const soundIcon = hasSound ? GM_getResourceText("sound_icon") : "";
-    const animationIcon = post.media_asset.duration
-        ? noIndents/* HTML */`
-            <div class="post-icon animation-icon"
-                 title="Animated post ${hasSound ? "with a sound" : ""}"
-            >
-                <span class="post-duration">
-                    ${formatDuration(post.media_asset.duration)}
-                </span>
-                ${soundIcon}
-            </div>
-        `
-        : "";
-
-    const aiIcon = /\bai-generated\b/.test(post.tag_string_meta)
-        ? /* HTML */`
-            <div class="post-icon ai-icon" title="AI generated image">
-                    <span class="ai-generated">AI</span>
-            </div>
-        `
-        : (/\bai-assisted\b/.test(post.tag_string_meta)
-            ? /* HTML */`
-                <div class="post-icon ai-icon" title="AI assisted image">
-                    <span class="ai-assisted">+AI</span>
-                </div>
-            `
-            : "");
-    return animationIcon + aiIcon;
-}
-
-/**
- * Build the post preview
- * @param {ResponsePosts} post The post data
- */
-function buildPostPreview (post) {
-    const RATINGS = {
-        g: 0,
-        s: 1,
-        q: 2,
-        e: 3, // eslint-disable-line id-blacklist
-    };
-
-    let previewClass = "post-preview";
-    if (post.is_pending)           previewClass += " post-status-pending";
-    if (post.is_flagged)           previewClass += " post-status-flagged";
-    if (post.is_deleted)           previewClass += " post-status-deleted";
-    if (post.is_banned)            previewClass += " post-status-banned";
-    if (post.parent_id)            previewClass += " post-status-has-parent";
-    if (post.has_visible_children) previewClass += " post-status-has-children";
-    if (RATINGS[post.rating] > RATINGS[SHOW_PREVIEW_RATING]) {
-        previewClass += " blur-post";
-    }
-
-    const dataAttributes = `
-      data-id="${post.id}"
-      data-tags="${formatTagString(post)}"
-    `;
-
-    const preview = getPostPreview(post);
-
-    const sourceUrl = /^https?:\/\//.test(post.source) ? normalizeSourceURL(post.source) : null;
-    const domain = sourceUrl
-        ? `<a href="${_.escape(sourceUrl)}" target="_blank">${getSiteDisplayDomain(sourceUrl)}</a>`
-        : `<span title="${_.escape(post.source)}">NON-WEB</span>`;
-
-    const $preview = $(noIndents/* HTML */`
-        <article itemscope
-                 itemtype="http://schema.org/ImageObject"
-                 class="${previewClass}"
-                 ${dataAttributes} >
-            <a class="post-link" href="${BOORU}/posts/${post.id}" target="_blank">
-                ${buildPostIcons(post)}
-                <img width="${preview.width}"
-                     height="${preview.height}"
-                     src="${preview.url}"
-                     title="${formatTagString(post)}"
-                     referrerpolicy="origin"
-                     part="post-preview rating-${post.rating}">
-            </a>
-            <p>${formatImageInfo(post)}</p>
-            <p>${domain}, rating:${post.rating.toUpperCase()}</p>
-            <p>${timeToAgo(post.created_at)}</p>
-        </article>
-    `);
-
-    preview.safeUrl?.then((url) => {
-        $preview.find("img").prop("src", url);
-    });
-
-    return $preview;
-}
-
-/**
- * Load a neighbor page of posts
- * @param {JQuery.Event} ev Event of pressing the button
- */
-async function loadNextPage (ev) {
-    const $btn = $(ev.target);
-    const $container = $btn.parent();
-    if ($container.is(".loading")) return;
-
-    const tag = $container.data("tag");
-    let page = +$container.data("page");
-    const lastPage = +$container.data("lastPage");
-    const dir = $btn.is(":first-child") ? -1 : +1;
-    page += dir;
-    if (page < 1 || page > lastPage) return;
-
-    $container.find(".btn.disabled").removeClass("disabled");
-    if (page === 1) $container.find(".btn:first-child").addClass("disabled");
-    if (page === lastPage) $container.find(".btn:last-child").addClass("disabled");
-
-    $container.data("page", page).addClass("loading");
-    const waitPosts = queueNetworkRequestMemoized("post", `${tag} ${page}`);
-    // Process the queue immediately
-    intervalNetworkHandler();
-    const posts = await waitPosts;
-    $container.removeClass("loading");
-    $container.find(".post-list").empty().append(...posts.map(buildPostPreview));
-}
-
 function showSettings (focusConnection = false) {
-    const existing = document.querySelector("#ex-settings");
+    const existing = document.querySelector("#ex-cage-ui-settings");
     if (existing) {
         existing.shadowRoot?.querySelector('[name="cage_api_url"]')?.focus();
         return;
@@ -5696,7 +3999,7 @@ function showSettings (focusConnection = false) {
         }
     }
 
-    const $shadowContainer = $("<div id=ex-settings>").appendTo("body");
+    const $shadowContainer = $("<div id=ex-cage-ui-settings>").appendTo("body");
 
     function closeSettings () {
         $shadowContainer.remove();
@@ -5905,7 +4208,7 @@ function watchSiteTheme (elem, attr, themeExtractor) {
         const newTheme = themeExtractor(elem);
         if (newTheme === theme) return;
         theme = newTheme;
-        $(":root").removeClass("tpt-dark tpt-light tpt-auto")
+        $(":root").removeClass("cage-helper-theme-dark cage-helper-theme-light cage-helper-theme-auto")
             .addClass(`tpt-${theme}`);
         debuglog(`theme changed to ${theme}`);
     }
@@ -5955,6 +4258,7 @@ const mutationObserverQueries = [];
  * } [options] Extra options for translating
  */
 function findAndTranslate (mode, selector, options) {
+    if (mode === "tag") return; // Tag translation belongs to the separate userscript.
     /** @type {TranslationOptionsFull} */
     const fullOptions = {
         asyncMode: false,
@@ -5982,10 +4286,6 @@ function findAndTranslate (mode, selector, options) {
         },
         artistByName: {
             translate: translateArtistByName,
-            getData: fullOptions.toTagName,
-        },
-        tag: {
-            translate: translateTag,
             getData: fullOptions.toTagName,
         },
     }[mode];
@@ -6130,137 +4430,18 @@ function initializePixiv () {
     /** @param {HTMLElement} el */
     const getNormalizedTagName = (el) => el.textContent?.replace(/\d+users入り$/, "") ?? null;
 
-    findAndTranslate("tag", [
-        // https://www.pixiv.net/bookmark_add.php?type=illust&illust_id=123456
-        ".work-tags-container .tag",
-        // https://www.pixiv.net/tags.php
-        // https://www.pixiv.net/novel/tags.php
-        ".tag-list li .tag-value",
-    ].join(", "), {
-        toTagName: getNormalizedTagName,
-        css: /* CSS */`
-            /* Display popular tags as vertical list */
-            .tag-list.slash-separated li {
-                display: block;
-            }
-            .tag-list.slash-separated li + li:before {
-                content: none;
-            }
-        `,
-        ruleName: "simple tags",
-    });
-
     // https://dic.pixiv.net/a/東方
-    findAndTranslate("tag", "#article-content-header #article-name", {
-        tagPosition: TAG_POSITIONS.beforeend,
-        toTagName: getNormalizedTagName,
-        classes: "tpt-light",
-        ruleName: "wiki tag",
-    });
 
     // Tags on work pages: https://www.pixiv.net/en/artworks/66475847
-    findAndTranslate("tag", "span", {
-        predicate: "figcaption li > span > span:first-child",
-        toTagName: getNormalizedTagName,
-        asyncMode: true,
-        css: /* CSS */`
-            /* Prevent adding # to translated tags */
-            span.ex-translated-tags a::before { content:none; }
-            /* Hide Pixiv's translated tags */
-            .ex-translated-tags + span .gtm-new-work-romaji-tag-event-click,
-            .ex-translated-tags + span .gtm-new-work-translate-tag-event-click {
-                display: none;
-            }
-        `,
-        ruleName: "artwork tags",
-    });
 
     // Main tag on search pages: https://www.pixiv.net/en/tags/%E6%9D%B1%E6%96%B9project/artworks
-    findAndTranslate("tag", "div", {
-        // eslint-disable-next-line max-len
-        predicate: "#__next>div>div>div>div>div>div>div:nth-last-of-type(2)>div>div:has(>span:first-child)",
-        asyncMode: true,
-        css: /* CSS */`
-            .ex-translated-tags[rulename='search tag'] {
-                font-size: 20px;
-                font-weight: bold;
-                align-self: center;
-                & + div { display: none; }
-            }`,
-        ruleName: "search tag",
-    });
 
     // Tags in box:
     // Search page: https://www.pixiv.net/en/tags/%E6%9D%B1%E6%96%B9project/artworks
     // The index page: https://www.pixiv.net/ https://www.pixiv.net/en/
     // Artist profile: https://www.pixiv.net/en/users/104471/illustrations
-    findAndTranslate("tag", "div", {
-        predicate: "a:is([color],[data-ga4-label=colorful_tag])>div>div:last-child",
-        tagPosition: {
-            insertTag: ($container, $elem) => $container.parent().prepend($elem),
-            findTag: ($container) => $container.parent().find(TAG_SELECTOR),
-            getTagContainer: ($elem) => $elem.nextUntil(":last-child"),
-        },
-        asyncMode: true,
-        classes: "no-brackets tpt-light",
-        css: /* CSS */`
-            /* Hide Pixiv's translated tags */
-            .ex-translated-tags + div:not(:last-child) {
-                display: none;
-            }
-            .ex-translated-tags ~ div:last-child {
-                font-weight: normal;
-                font-size: 10px;
-            }
-            a:is([color],[data-ga4-label=colorful_tag]) {
-                text-shadow: 0 0 5px #0003;
-                & > div:not(#id) {
-                    max-width: initial;
-                }
-                & > div > .ex-translated-tags a {
-                    font-weight: bold;
-                    text-shadow: 0 0 5px #fff4;
-                    &.ex-translated-tag-category-5:not(#id) {
-                        color: #794906 !important;
-                    }
-                    &.ex-translated-tag-category-4:not(#id) {
-                        color: #008020 !important;
-                    }
-                    &.ex-translated-tag-category-0:not(#id) {
-                        color: #003cb3 !important;
-                    }
-                }
-            }
-        `,
-        // Fix bad contrast of tag color over colored bg
-        onadded: ($tag) => {
-            preventSiteNavigation($tag);
-            const [category] = $tag.find("a").prop("className").match(/\d/) ?? [];
-            const hue = [230, 5, 0, 300, 110, 50][category];
-            $tag.closest("section,ul")
-                .find("a:is([color],[data-ga4-label=colorful_tag]):not([style])")
-                .css("background-color", () => `hsl(${Math.random() * 40 + 150}, 35%, 65%)`);
-            $tag.closest("a")
-                .css("background-color", `hsl(${hue + Math.random() * 40 - 20}, 35%, 65%)`);
-        },
-        ruleName: "related tag",
-    });
 
     // Popular tags on the index page: https://www.pixiv.net/ https://www.pixiv.net/en/
-    findAndTranslate("tag", "div", {
-        predicate: "a[data-ga4-label=trend_tag_thumbnail]>div>div>div>div:first-child",
-        tagPosition: TAG_POSITIONS.beforebegin,
-        asyncMode: true,
-        classes: "no-brackets dark-shadow",
-        css: /* CSS */`
-            .ex-translated-tags[rulename='trending tag'] {
-                text-shadow: 0 0 3px #000B, 0 0 1px #0008;
-                & + div { display: none }
-            }
-        `,
-        onadded: preventSiteNavigation,
-        ruleName: "trending tag",
-    });
 
     // Ranking of artists on the index page: https://www.pixiv.net/ https://www.pixiv.net/en/
     findAndTranslate("artist", "a", {
@@ -6271,7 +4452,7 @@ function initializePixiv () {
         asyncMode: true,
         classes: "inline pointer-events-auto",
         css: /* CSS */`
-            .ex-artist-tag[rulename='ranking artist of day'] {
+            .ex-cage-ui-artist-tag[rulename='ranking artist of day'] {
                 text-shadow: 0 0 3px #000;
             }
         `,
@@ -6299,34 +4480,34 @@ function initializePixiv () {
                 flex-direction: column-reverse;
                 align-items: flex-start;
             }
-            main>section h2>.ex-artist-tag+:not(.ex-artist-tag),
-            main+aside>section>h2>.ex-artist-tag+:not(.ex-artist-tag) {
+            main>section h2>.ex-cage-ui-artist-tag+:not(.ex-cage-ui-artist-tag),
+            main+aside>section>h2>.ex-cage-ui-artist-tag+:not(.ex-cage-ui-artist-tag) {
                 pointer-events: none;
             }
-            main>section h2>.ex-artist-tag+div>a,
-            main>section h2>.ex-artist-tag+div>div>*,
-            main+aside>section>h2>.ex-artist-tag+div>div>*,
-            main+aside>section>h2>.ex-artist-tag+div>a {
+            main>section h2>.ex-cage-ui-artist-tag+div>a,
+            main>section h2>.ex-cage-ui-artist-tag+div>div>*,
+            main+aside>section>h2>.ex-cage-ui-artist-tag+div>div>*,
+            main+aside>section>h2>.ex-cage-ui-artist-tag+div>a {
                 pointer-events: all;
             }
-            main>section h2>.ex-artist-tag+div>::after,
-            main+aside>section>h2>.ex-artist-tag+div>::after {
+            main>section h2>.ex-cage-ui-artist-tag+div>::after,
+            main+aside>section>h2>.ex-cage-ui-artist-tag+div>::after {
                 content: "";
                 height: 18px;
             }
-            main>section h2>.ex-artist-tag+.ex-artist-tag+div>::after,
-            main+aside>section>h2>.ex-artist-tag+.ex-artist-tag+div>::after {
+            main>section h2>.ex-cage-ui-artist-tag+.ex-cage-ui-artist-tag+div>::after,
+            main+aside>section>h2>.ex-cage-ui-artist-tag+.ex-cage-ui-artist-tag+div>::after {
                 height: 30px;
             }
-            main>section h2 .ex-artist-tag,
-            main+aside>section>h2 .ex-artist-tag {
+            main>section h2 .ex-cage-ui-artist-tag,
+            main+aside>section>h2 .ex-cage-ui-artist-tag {
                 margin-left: 50px;
                 height: 0;
                 position: relative;
                 top: -24px;
             }
-            main>section h2 .ex-artist-tag + .ex-artist-tag,
-            main+aside>section>h2 .ex-artist-tag + .ex-artist-tag {
+            main>section h2 .ex-cage-ui-artist-tag + .ex-cage-ui-artist-tag,
+            main+aside>section>h2 .ex-cage-ui-artist-tag + .ex-cage-ui-artist-tag {
                 top: -38px;
             }
             main section h2+button {
@@ -6347,7 +4528,7 @@ function initializePixiv () {
         tagPosition: TAG_POSITIONS.afterParent,
         asyncMode: true,
         css: /* CSS */`
-            .ex-artist-tag[rulename='artist below illust thumb'] {
+            .ex-cage-ui-artist-tag[rulename='artist below illust thumb'] {
                 margin-left: 6px;
                 max-width: 100%;
                 overflow: hidden;
@@ -6374,17 +4555,17 @@ function initializePixiv () {
              * followers count because there can be "premium" and
              * "accepting requests" labels to the right of the artist name
              */
-            #__next div:has(> h1 + .ex-artist-tag):not(:has(p)) {
+            #__next div:has(> h1 + .ex-cage-ui-artist-tag):not(:has(p)) {
                 display: grid;
                 grid-gap: 4px;
                 grid-auto-rows: 16px;
                 grid-template-columns: auto auto 1fr;
                 justify-items: start;
-                .ex-artist-tag {
+                .ex-cage-ui-artist-tag {
                     grid-row-start: 2;
                 }
             }
-            form div:has(> h1 + .ex-artist-tag) {
+            form div:has(> h1 + .ex-cage-ui-artist-tag) {
                 flex-direction: column;
                 h1 {
                     display: contents;
@@ -6392,7 +4573,7 @@ function initializePixiv () {
                         order: 1
                     }
                 }
-                .ex-artist-tag {
+                .ex-cage-ui-artist-tag {
                     translate: 0 -10px;
                 }
                 button {
@@ -6444,7 +4625,7 @@ function initializePixiv () {
         asyncMode: true,
         ruleName: "recommended artist",
         css: /* CSS */`
-            .ex-artist-tag[rulename="recommended artist"] {
+            .ex-cage-ui-artist-tag[rulename="recommended artist"] {
                 line-height: 0;
             }
         `,
@@ -6458,7 +4639,7 @@ function initializePixiv () {
         asyncMode: true,
         ruleName: "recommended artist sidebar",
         css: /* CSS */`
-            .ex-artist-tag[rulename="recommended artist sidebar"] {
+            .ex-cage-ui-artist-tag[rulename="recommended artist sidebar"] {
                 line-height: 0;
             }
         `,
@@ -6496,39 +4677,13 @@ function initializeNijie () {
     });
 
     // http://nijie.info/view.php?id=208491
-    findAndTranslate("tag", ".tag .tag_name a:first-child", {
-        tagPosition: TAG_POSITIONS.beforeend,
-        css: /* CSS */`
-            .ex-translated-tags {
-                font-family: Verdana, Helvetica, sans-serif;
-            }
-            #dojin_left #view-tag .tag {
-                white-space: nowrap;
-                border: 0;
-            }
-        `,
-        ruleName: "illust tags",
-    });
 
     // https://nijie.info/dic/seiten/d/東方
-    findAndTranslate("tag", "#seiten_dic h1#dic_title", {
-        tagPosition: TAG_POSITIONS.beforeend,
-        ruleName: "tag page",
-    });
+    
 }
 
 function initializeTinami () {
     // http://www.tinami.com/view/1165789
-    findAndTranslate("tag", ".tag > span > a:nth-child(2)", {
-        css: /* CSS */`
-            .ex-translated-tags {
-                font-family: Verdana, Helvetica, sans-serif;
-                float: none !important;
-                display: inline !important;
-            }
-        `,
-        ruleName: "illust tags",
-    });
 
     // Triggers on http://www.tinami.com/creator/profile/10262
     findAndTranslate("artist", "div.cre_name h1", {
@@ -6547,32 +4702,14 @@ function initializeTinami () {
 
 function initializeNicoSeiga () {
     // http://seiga.nicovideo.jp/tag/艦これ
-    findAndTranslate("tag", "h1:has(.icon_tag_big)", {
-        tagPosition: TAG_POSITIONS.beforeend,
-        ruleName: "tag search",
-    });
 
     // http://seiga.nicovideo.jp/seiga/im7741859
-    findAndTranslate("tag", "a", {
-        predicate: ".tag > a, a.tag",
-        tagPosition: TAG_POSITIONS.beforeend,
-        asyncMode: true,
-        css: /* CSS */`
-            /* When authorized */
-            .illust_tag .tag {
-                background: #ebebeb;
-                height: auto;
-                margin: 0 10px 5px 0;
-            }
-        `,
-        ruleName: "illust tags",
-    });
 
     // http://seiga.nicovideo.jp/user/illust/14767435
     findAndTranslate("artist", ".user_info h1 a", {
         classes: "inline",
         css: /* CSS */`
-            .im_head_bar .inner .user ul .user_link .ex-artist-tag a {
+            .im_head_bar .inner .user ul .user_link .ex-cage-ui-artist-tag a {
                 display: inline-block;
                 border: none;
                 background: none;
@@ -6609,10 +4746,10 @@ function initializeDeviantArt () {
         predicate: "h1:has(>a.user-link)",
         asyncMode: true,
         css: /* CSS */`
-            .ex-artist-tag {
+            .ex-cage-ui-artist-tag {
                 font-weight: bold;
             }
-            .ex-artist-tag[rulename='artist profile'] {
+            .ex-cage-ui-artist-tag[rulename='artist profile'] {
                 margin-top: -10px;
             }
         `,
@@ -6630,10 +4767,10 @@ function initializeDeviantArt () {
         onadded: deleteOnUrlChange,
         classes: "inline",
         css: /* CSS */`
-            .ex-artist-tag[rulename='illust artist'] {
+            .ex-cage-ui-artist-tag[rulename='illust artist'] {
                 margin-left: -0.5em;
             }
-            .ex-artist-tag[rulename='illust artist'] + button {
+            .ex-cage-ui-artist-tag[rulename='illust artist'] + button {
                 margin-left: 1em;
             }
         `,
@@ -6644,21 +4781,10 @@ function initializeDeviantArt () {
     findAndTranslate("artist", "a.user-link", {
         predicate: "body > .popper-portal a.user-link:not(:has(img))",
         asyncMode: true,
-        classes: "tpt-light",
+        classes: "cage-helper-theme-light",
         ruleName: "artist popup",
     });
 
-    findAndTranslate("tag", "span", {
-        predicate: "a[href^='https://www.deviantart.com/tag/'] > span:first-child",
-        asyncMode: true,
-        css: /* CSS */`
-            /* fix cropped long tags */
-            a[href^='https://www.deviantart.com/tag/'] {
-                max-width: initial;
-            }
-        `,
-        ruleName: "tags",
-    });
 }
 
 function initializeHentaiFoundry () {
@@ -6689,19 +4815,13 @@ function initializeTwitter () {
     ));
 
     GM_addStyle(/* CSS */`
-        .ex-artist-tag {
+        .ex-cage-ui-artist-tag {
             font-family: system-ui, -apple-system, BlinkMacSystemFont,
                 "Segoe UI", Roboto, Ubuntu, "Helvetica Neue", sans-serif;
         }
     `);
 
     // Tags https://twitter.com/mugosatomi/status/1173231575959363584
-    findAndTranslate("tag", "a[role='link']", {
-        predicate: "a[href^='/hashtag/']",
-        asyncMode: true,
-        toTagName: getNormalizedHashtagName,
-        ruleName: "tags",
-    });
 
     // Floating name of a channel https://twitter.com/mugosatomi
     const URLfromLocation = () => (
@@ -6761,7 +4881,7 @@ function initializeTwitter () {
         classes: "inline",
         css: /* CSS */`
             /* "in this photo", people in sidebar */
-            [data-testid='UserCell'] .ex-artist-tag {
+            [data-testid='UserCell'] .ex-cage-ui-artist-tag {
                 display: block;
                 margin-left: 0;
             }
@@ -6828,7 +4948,7 @@ function initializeArtStation () {
         toProfileUrl: toFullURL,
         asyncMode: true,
         css: /* CSS */`
-            .ex-artist-tag[rulename='artist profile'] {
+            .ex-cage-ui-artist-tag[rulename='artist profile'] {
                 margin: -8px 0 2px;
             }
         `,
@@ -6855,19 +4975,13 @@ function initializeArtStation () {
         ruleName: "illust artist",
     });
 
-    findAndTranslate("tag", ".label-tag", {
-        tagPosition: TAG_POSITIONS.beforeend,
-        asyncMode: true,
-        ruleName: "tags",
-    });
-
     // Hover card
     findAndTranslate("artist", "a", {
         requiredAttributes: "href",
         predicate: (el) => el.matches(".hover-card-name > a:first-child"),
         asyncMode: true,
         css: /* CSS */`
-            .ex-artist-tag[rulename='artist popup'] {
+            .ex-cage-ui-artist-tag[rulename='artist popup'] {
                 font-size: 12pt;
                 margin-top: -10px;
             }
@@ -6894,12 +5008,12 @@ function initializeArtStation () {
     findAndTranslate("artist", ".site-title a", {
         toProfileUrl: toFullURL,
         css: /* CSS */`
-            .ex-artist-tag[rulename='personal sites'] {
+            .ex-cage-ui-artist-tag[rulename='personal sites'] {
                 font-size: 12pt;
                 line-height: 100%;
                 margin-top: -10px;
             }
-            .ex-artist-tag[rulename='personal sites'] a {
+            .ex-cage-ui-artist-tag[rulename='personal sites'] a {
                 font-size: 12pt;
             }
         `,
@@ -6919,8 +5033,6 @@ function initializeSauceNAO () {
                 .join(", ");
         });
 
-    // http://saucenao.com/search.php?db=999&url=https%3A%2F%2Fraikou4.donmai.us%2Fpreview%2F5e%2F8e%2F5e8e7a03c49906aaad157de8aeb188e4.jpg
-    // http://saucenao.com/search.php?db=999&url=https%3A%2F%2Fraikou4.donmai.us%2Fpreview%2Fad%2F90%2Fad90ad1cc3407f03955f22b427d21707.jpg
     // https://saucenao.com/search.php?db=999&url=http%3A%2F%2Fmedibangpaint.com%2Fwp-content%2Fuploads%2F2015%2F05%2Fgallerylist-04.jpg
     // https://saucenao.com/search.php?db=999&url=http%3A%2F%2Fpastyle.net%2FPLFG-0001_MelangelicTone%2Fimage%2Fartwork_MelangelicTone.jpg
     findAndTranslate("artist", [
@@ -6945,26 +5057,13 @@ function initializeSauceNAO () {
         tagPosition: TAG_POSITIONS.beforebegin,
         classes: "inline",
         css: /* CSS */`
-            .ex-artist-tag + .target {
+            .ex-cage-ui-artist-tag + .target {
                 display: none;
             }
         `,
         ruleName: "artist by name",
     });
 
-    findAndTranslate("tag", ".resultcontentcolumn .target", {
-        tagPosition: TAG_POSITIONS.beforebegin,
-        classes: "no-brackets",
-        css: /* CSS */`
-            .ex-translated-tags {
-                margin: 0;
-            }
-            .ex-translated-tags + .target {
-                display: none;
-            }
-        `,
-        ruleName: "tags",
-    });
 }
 
 function initializeMastodon () {
@@ -6973,7 +5072,7 @@ function initializeMastodon () {
     ));
 
     GM_addStyle(/* CSS */`
-        .ex-artist-tag {
+        .ex-cage-ui-artist-tag {
             line-height: 100%;
         }
     `);
@@ -7025,19 +5124,10 @@ function initializeMastodon () {
 
     // Tags inside tweet
     // https://pawoo.net/@SilSinn9801/111354884652386567
-    findAndTranslate("tag", ".hashtag", {
-        ruleName: "tags",
-        asyncMode: true,
-    });
 
     // Tags bar
     // https://baraag.net/@casytay/111370093922321621
-    findAndTranslate("tag", "a", {
-        predicate: ".hashtag-bar a[href^='/tags/']",
-        ruleName: "tags bar",
-        asyncMode: true,
-        tagPosition: TAG_POSITIONS.beforeend,
-    });
+    
 }
 
 function initializeTweetDeck () {
@@ -7046,18 +5136,11 @@ function initializeTweetDeck () {
     ));
 
     GM_addStyle(/* CSS */`
-        .tweet .ex-artist-tag {
+        .tweet .ex-cage-ui-artist-tag {
             flex-grow: 100;
         }
     `);
     // https://tweetdeck.twitter.com/
-
-    findAndTranslate("tag", "span.link-complex-target", {
-        predicate: "a[rel='hashtag'] span.link-complex-target",
-        asyncMode: true,
-        toTagName: getNormalizedHashtagName,
-        ruleName: "tags",
-    });
 
     // User card info
     findAndTranslate("artist", "p.username", {
@@ -7154,7 +5237,7 @@ function initializePixivFanbox () {
         }),
         tagPosition: TAG_POSITIONS.beforeend,
         css: /* CSS */`
-            div[class^=PlanOnlyUserInfo__UserName]:has(.ex-artist-tag) {
+            div[class^=PlanOnlyUserInfo__UserName]:has(.ex-cage-ui-artist-tag) {
                 line-height: 20px !important;
             }
         `,
@@ -7177,35 +5260,10 @@ function initializePixivFanbox () {
 
     // https://morinohon.fanbox.cc/posts/5055514
     // post tags
-    findAndTranslate("tag", "div", {
-        predicate: "div[class^=Tag__Text]",
-        asyncMode: true,
-        classes: "inline",
-        ruleName: "post tag fanbox",
-        // Prevent React Router from navigation
-        onadded: ($el) => $el.click((ev) => ev.stopPropagation()),
-    });
 
     // https://morinohon.fanbox.cc/tags/ブレイブソード×ブレイズソウル
     // searched tag
-    findAndTranslate("tag", "div", {
-        predicate: "div[class^=TagPage__Count]",
-        tagPosition: TAG_POSITIONS.beforebegin,
-        toTagName: (el) => el.previousSibling?.textContent ?? null,
-        asyncMode: true,
-        classes: "inline",
-        css: /* CSS */`
-            /* fix multiline text */
-            div[class^=TagPage__TagTitle] {
-                display: block;
-            }
-            div[class^=TagPage__Count] {
-                display: inline-block;
-                vertical-align: middle;
-            }
-        `,
-        ruleName: "search tag fanbox",
-    });
+    
 }
 
 function initializeMisskey () {
@@ -7213,13 +5271,6 @@ function initializeMisskey () {
     // https://misskey.io/tags/ブルアカ
     // https://misskey.art/tags/ブルアカ
     // https://misskey.design/tags/ブルアカ
-    findAndTranslate("tag", "a, div", {
-        // eslint-disable-next-line max-len
-        predicate: "a[href^='/tags/'], :is(main, ._pageContainer)>:first-child>:first-child :not(button)>div>i+div",
-        asyncMode: true,
-        toTagName: getNormalizedHashtagName,
-        ruleName: "tags",
-    });
 
     // Artist name in floating header
     // https://misskey.io/@ixy194
@@ -7234,7 +5285,7 @@ function initializeMisskey () {
         toProfileUrl: getNormalizedDecentralizedSocNetUrl,
         asyncMode: true,
         css: /* CSS */`
-            .ex-artist-tag[rulename='artist header'] {
+            .ex-cage-ui-artist-tag[rulename='artist header'] {
                 font-size: .8em;
                 font-weight: 400;
             }
@@ -7320,12 +5371,12 @@ function initializeFantia () {
             .module-author .fanclub-name {
                 line-height: unset !important;
             }
-            .module-author .ex-artist-tag {
+            .module-author .ex-cage-ui-artist-tag {
                 font-size: 85%;
                 overflow: hidden;
                 text-overflow: ellipsis;
             }
-            .module-author .ex-artist-tag a {
+            .module-author .ex-cage-ui-artist-tag a {
                 position: relative;
                 z-index: 1000;
             }
@@ -7335,21 +5386,7 @@ function initializeFantia () {
 
     // All the tags
     // https://fantia.jp/posts/2032060
-    findAndTranslate("tag", "a", {
-        predicate: "a[href*='tag=']:not([target='_blank'])",
-        tagPosition: TAG_POSITIONS.beforeend,
-        asyncMode: true,
-        css: /* CSS */`
-            .active > a {
-                filter: brightness(1.2);
-            }
-            .active .ex-translated-tags {
-                filter: brightness(0.7) contrast(2);
-                text-shadow: 0 0 5px #fff8;
-            }
-        `,
-        ruleName: "tags",
-    });
+    
 }
 
 function initializeSkeb () {
@@ -7444,21 +5481,10 @@ function initializeCiEn () {
 
     // Tags in article
     // https://ci-en.dlsite.com/creator/4126/article/1035340
-    findAndTranslate("tag", "a", {
-        asyncMode: true,
-        predicate: ".c-hashTagList .c-hashTagList-item > a",
-        tagPosition: TAG_POSITIONS.beforeend,
-        ruleName: "tag article",
-    });
 
     // Tags in sidebar
     // https://ci-en.dlsite.com/creator/4126/article/1035340
-    findAndTranslate("tag", "a", {
-        asyncMode: true,
-        predicate: ".c-articleFilteringList .c-articleFilteringList-item > a",
-        tagPosition: TAG_POSITIONS.afterend,
-        ruleName: "tag sidebar",
-    });
+    
 }
 
 function initializeBluesky () {
@@ -7468,11 +5494,6 @@ function initializeBluesky () {
 
     // Hashtag in post
     // https://bsky.app/profile/yitsunemelody.bsky.social/post/3l6y6kk5t6t26
-    findAndTranslate("tag", "a", {
-        asyncMode: true,
-        predicate: "a[id^=radix]",
-        ruleName: "tag post",
-    });
 
     // Artist tag in header
     // https://bsky.app/profile/iktd13.bsky.social
@@ -7624,13 +5645,6 @@ function initializeWeibo () {
 
     // post tag
     // https://www.weibo.com/7500749495/Pg2WWBzUr
-    findAndTranslate("tag", "a[target]", {
-        asyncMode: true,
-        predicate: ":is(.wbpro-feed-content, .retweet) a[href*='/weibo?q=']",
-        toTagName: (el) => el.textContent?.slice(1, -1) || "",
-        classes: "inline",
-        ruleName: "post tag",
-    });
 
     // recommended user on sidebar
     // https://www.weibo.com/u/7500749495
@@ -7693,13 +5707,6 @@ function initializeWeiboMobile () {
 
     // post tag
     // https://m.weibo.cn/detail/5138330935886987
-    findAndTranslate("tag", "a[href][data-hide]", {
-        asyncMode: true,
-        predicate: "[href*='/search?']",
-        toTagName: (el) => el.textContent?.slice(1, -1) || "",
-        classes: "inline",
-        ruleName: "post tag",
-    });
 
     // post commenter
     // https://m.weibo.cn/detail/5138330935886987
@@ -7723,12 +5730,6 @@ function initializeWeiboMobile () {
 
 function initializeXiaohongshu () {
     // Tags in post
-    findAndTranslate("tag", "a.tag", {
-        asyncMode: true,
-        predicate: ".note-text a.tag",
-        tagPosition: TAG_POSITIONS.beforeend,
-        ruleName: "tag note",
-    });
 
     // Artist tag in post preview
     findAndTranslate("artist", "span.name", {
@@ -7784,15 +5785,7 @@ function initializeReddit () {
     });
 
     // Subreddit links.
-    findAndTranslate("tag", "a[href]", {
-        asyncMode: true,
-        predicate: (el) => !!getRedditSubredditName(/** @type {HTMLAnchorElement} */(el).href),
-        toTagName: (el) => {
-            return getRedditSubredditName(/** @type {HTMLAnchorElement} */(el).href);
-        },
-        classes: "inline",
-        ruleName: "subreddit tag",
-    });
+    
 }
 
 const CAGE_INLINE_HOSTS = new Set(["artstation.com", "baraag.net", "bsky.app", "ci-en.dlsite.com", "ci-en.net", "deviantart.com", "dic.pixiv.net", "fanbox.cc", "fantia.jp", "hentai-foundry.com", "m.weibo.cn", "misskey.art", "misskey.design", "misskey.io", "mobile.twitter.com", "nijie.info", "pawoo.net", "reddit.com", "saucenao.com", "seiga.nicovideo.jp", "skeb.jp", "tweetdeck.twitter.com", "twitter.com", "www.pixiv.net", "www.tinami.com", "www.weibo.com", "www.xiaohongshu.com", "x.com"]);
@@ -8215,8 +6208,6 @@ function initialize () {
     startFindAndTranslate();
     cageWatchPageProfile(true);
 
-    // Check for new network requests every half-second
-    setInterval(intervalNetworkHandler, REQUEST_INTERVAL);
 }
 
 //------------------------
