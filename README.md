@@ -4,5 +4,5 @@ Allows you to see the status of The Cage from your browser. (The Cage is a pytho
 # Installation
 
 * Install [Tampermonkey](https://tampermonkey.net/) extension, it's available for Chrome, Microsoft Edge, Safari, Opera Next, and Firefox.
-* Download the script: https://github.com/TritiumDecay/CageHelper//raw/master/TheCage.js
+* Download the script: https://github.com/TritiumDecay/CageHelper/raw/master/TheCage.js
 * An installation prompt will appear. Accept the installation.
