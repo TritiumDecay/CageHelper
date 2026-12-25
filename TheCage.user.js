@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         Cage Helper
 // @author       Tritium Decay
-// @version      4.4.3
+// @version      4.4.4
 // @homepageURL  https://github.com/TritiumDecay/CageHelper
 // @updateURL    https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.js
 // @downloadURL  https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.js
@@ -2835,11 +2835,14 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
 
     // Add artist matches with popup
     for (const artistName in artistMatches) {
-        const existing = $cageContainer.find(`.ex-cage-artist-name[data-artist="${_.escape(artistName.toLowerCase())}"]`);
-        if (existing.length > 0) continue;
+        const alreadyRendered = () => [...$cageContainer[0].querySelectorAll(".ex-cage-artist-name[data-artist]")]
+            .some(tag => tag.dataset.artist === artistName.toLowerCase());
+        if (alreadyRendered()) continue;
 
         let accounts = artistMatches[artistName];
         const full = await findCageByName(artistName);
+        if (!$cageContainer[0].isConnected) return;
+        if (alreadyRendered()) continue;
         const fullArtists = full?.artists || [];
         let matchedArtist = fullArtists.find((artist) =>
             (artist?.name || "").toLowerCase() === artistName.toLowerCase()
@@ -3515,7 +3518,7 @@ const cageProfileActions = new Map();
 
 async function renderCageProfile (element, profileUrl, options, fresh = false, supplied) {
     const profileKey = getCageProfileUrlKey(profileUrl);
-    if (!profileKey || !element.isConnected) return;
+    if (!profileKey || !element.isConnected || options.isCurrent?.() === false) return;
     cageStartSync();
     let slots = cageProfileSlots.get(element);
     if (!slots) cageProfileSlots.set(element, slots = new Map());
@@ -4828,39 +4831,46 @@ function initializeTwitter () {
         `https://twitter.com${safeMatchMemoized(window.location.pathname, /\/\w+/)}`
     );
     const channelNameSelector = "div[data-testid='primaryColumn']>div>:first-child h2>div>div>div";
-    // On switching to a channel from another channel, Twitter updates only text nodes
-    // so, for correct work, it's required to watch for
-    // the channel name regardless whether it was translated
-    /** @param {Node} elem */
-    const watchForChanges = (elem) => {
-        if (!(elem instanceof HTMLElement)) return;
-        if (!elem.matches(channelNameSelector) || elem.matches(TAG_SELECTOR)) {
-            return;
+    // X can expose several matching divs and reuse the same heading during navigation.
+    // Keep one CAGE-owned slot for the active header, independent of other userscripts.
+    let headerAnchor = null;
+    let headerKey = "";
+    function updateChannelHeader () {
+        const element = document.querySelector(channelNameSelector);
+        const url = element ? URLfromLocation() : "";
+        const key = url ? getCageProfileUrlKey(url) : "";
+        const currentSlot = headerAnchor && cageProfileSlots.get(headerAnchor)?.get(headerKey);
+        if (element === headerAnchor && key === headerKey && currentSlot?.isConnected) return;
+        if (currentSlot) {
+            cageWatchedBadges.delete(currentSlot);
+            currentSlot.remove();
+            cageProfileSlots.get(headerAnchor)?.delete(headerKey);
         }
-        findAndTranslate("artist", elem, {
-            toProfileUrl: URLfromLocation,
+        headerAnchor = element;
+        headerKey = key;
+        if (!element || !key) return;
+        findAndTranslate("artist", element, {
+            toProfileUrl: () => url,
             classes: "inline",
             ruleName: "channel header 1",
+            isCurrent: () => headerAnchor === element && headerKey === key
+                && getCageProfileUrlKey(URLfromLocation()) === key,
         });
-        new MutationSummary({
-            rootNode: elem,
-            queries: [{ characterData: true }],
-            callback: () => {
-                TAG_POSITIONS.afterend.findTag($(elem)).remove();
-                findAndTranslate("artist", elem, {
-                    toProfileUrl: URLfromLocation,
-                    classes: "inline",
-                    ruleName: "channel header 2",
-                });
-            },
+    }
+    let headerUpdateQueued = false;
+    function scheduleHeaderUpdate () {
+        if (headerUpdateQueued) return;
+        headerUpdateQueued = true;
+        requestAnimationFrame(() => {
+            headerUpdateQueued = false;
+            updateChannelHeader();
         });
-    };
-    $(channelNameSelector).each((i, elem) => watchForChanges(elem));
-    new MutationSummary({
-        queries: [{ element: "div" }],
-        // eslint-disable-next-line unicorn/no-array-for-each
-        callback: ([summary]) => summary.added.forEach(watchForChanges),
+    }
+    new MutationObserver(scheduleHeaderUpdate).observe(document.body, {
+        childList: true, subtree: true, characterData: true,
     });
+    window.addEventListener("popstate", scheduleHeaderUpdate);
+    updateChannelHeader();
 
     // Deleted channel https://twitter.com/6o2_iii
     findAndTranslate("artist", "span.r-qvutc0", {
