@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         Cage Helper
 // @author       Tritium Decay
-// @version      4.4.14
+// @version      4.4.15
 // @homepageURL  https://github.com/TritiumDecay/CageHelper
 // @updateURL    https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.user.js
 // @downloadURL  https://raw.githubusercontent.com/TritiumDecay/CageHelper/main/TheCage.user.js
@@ -293,7 +293,7 @@ const PROGRAM_CSS = /* CSS */`
 }
 
 .ex-cage-artist-name {
-    cursor: help;
+    cursor: pointer;
 }
 
 .ex-cage-artist-popup {
@@ -302,7 +302,7 @@ const PROGRAM_CSS = /* CSS */`
     border-radius: 8px;
     display: flex;
     flex-direction: column;
-    min-width: 300px;
+    min-width: min(300px, calc(100vw - 32px));
     box-shadow: none;
     color-scheme: light;
     box-sizing: border-box;
@@ -713,22 +713,31 @@ const TOOLTIP_CSS = /* CSS */`
  */
 
 /** @type {TooltipConstructor} */
-const addTooltip = (target, contentProvider, { preferAbove = false } = {}) => {
-    let timer, tooltip, controller;
+const addTooltip = (target, contentProvider, { preferAbove = false, onMatchDownload } = {}) => {
+    let timer, tooltip, controller, pinned = false;
+    if (onMatchDownload) {
+        target.tabIndex = 0;
+        target.setAttribute("role", "button");
+        target.setAttribute("aria-expanded", "false");
+        target.title = "Click or tap for CAGE details; right-click to Match and Download All";
+    }
     const cancel = () => clearTimeout(timer);
     const hide = () => {
         cancel();
         controller?.abort();
         tooltip?.remove();
         tooltip = undefined;
+        pinned = false;
+        if (onMatchDownload) target.setAttribute("aria-expanded", "false");
         cageRepositionNotices();
     };
-    const scheduleHide = () => { cancel(); timer = setTimeout(hide, 250); };
+    const scheduleHide = () => { cancel(); if (!pinned) timer = setTimeout(hide, 250); };
     const show = () => {
         if (tooltip || !target.isConnected) return;
         const element = document.createElement("div");
         tooltip = element;
         element.className = "ex-cage-ui-tip";
+        if (onMatchDownload) target.setAttribute("aria-expanded", "true");
         element.style.cssText = "position:fixed;z-index:3000000;max-width:calc(100vw - 12px);";
         const content = document.createElement("div");
         element.append(content);
@@ -746,7 +755,13 @@ const addTooltip = (target, contentProvider, { preferAbove = false } = {}) => {
                 ? box.height <= roomAbove || (box.height > roomBelow && roomAbove > roomBelow)
                 : rect.bottom + box.height + 4 > innerHeight && rect.top > innerHeight - rect.bottom;
             element.style.left = `${Math.max(6, Math.min(rect.left, innerWidth - box.width - 6))}px`;
-            element.style.top = `${Math.max(4, above ? rect.top - box.height - 4 : rect.bottom + 4)}px`;
+            if (onMatchDownload && innerWidth < 600) {
+                element.style.boxSizing = "border-box";
+                element.style.maxHeight = `${Math.max(48, (above ? roomAbove : roomBelow))}px`;
+                element.style.overflowY = "auto";
+            }
+            const top = above ? rect.top - element.offsetHeight - 4 : rect.bottom + 4;
+            element.style.top = `${Math.max(4, top)}px`;
             cageRepositionNotices();
         };
         element.addEventListener("pointerenter", cancel, opts);
@@ -756,6 +771,10 @@ const addTooltip = (target, contentProvider, { preferAbove = false } = {}) => {
         window.addEventListener("scroll", place, { ...opts, capture: true });
         window.addEventListener("resize", place, opts);
         window.addEventListener("keydown", e => { if (e.key === "Escape") hide(); }, opts);
+        if (onMatchDownload) document.addEventListener("pointerdown", e => {
+            const path = e.composedPath();
+            if (pinned && !path.includes(target) && !path.includes(element)) hide();
+        }, { ...opts, capture: true });
         const observer = new ResizeObserver(place);
         observer.observe(content);
         controller.signal.addEventListener("abort", () => observer.disconnect(), { once: true });
@@ -766,10 +785,31 @@ const addTooltip = (target, contentProvider, { preferAbove = false } = {}) => {
         } catch (error) { console.warn("[Cage Helper] Tooltip failed", error); hide(); }
     };
     const scheduleShow = () => { cancel(); if (!tooltip) timer = setTimeout(show, 500); };
-    target.addEventListener("pointerenter", scheduleShow);
+    target.addEventListener("pointerenter", e => { if (!onMatchDownload || e.pointerType !== "touch") scheduleShow(); });
     target.addEventListener("pointerleave", scheduleHide);
-    target.addEventListener("focus", scheduleShow);
-    target.addEventListener("blur", e => { if (!tooltip?.contains(e.relatedTarget)) scheduleHide(); });
+    if (!onMatchDownload) {
+        target.addEventListener("focus", scheduleShow);
+        target.addEventListener("blur", e => { if (!tooltip?.contains(e.relatedTarget)) scheduleHide(); });
+        return;
+    }
+    const toggle = event => {
+        if (!event.isTrusted || event.repeat) return;
+        event.preventDefault(); event.stopPropagation(); cancel();
+        if (pinned) { hide(); return; }
+        pinned = true;
+        show();
+    };
+    target.addEventListener("click", toggle);
+    target.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") toggle(event);
+    });
+    target.addEventListener("contextmenu", event => {
+        if (!event.isTrusted) return;
+        event.preventDefault(); event.stopPropagation();
+        const source = cageNoticeAnchor(target);
+        hide();
+        onMatchDownload(source);
+    });
 };
 const debuglog = DEBUG ? console.log.bind(console, "[Cage Helper]:") : () => {};
 
@@ -2887,6 +2927,15 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
             $artistTag.find(".ex-cage-artist-name").html(getArtistNameHtml());
             repaintPopup?.();
         }});
+        const matchAndDownload = source => {
+            if (options.isCurrent?.() === false || !$artistNameSpan.isConnected || cageArtistMatchActions.has(artistName)) return;
+            const link = matchedArtist?.links?.[0] || sourceProfileUrl || "";
+            cageArtistMatchActions.add(artistName);
+            void requestCageAction("artist/search-create", { artist_name: artistName, link }, undefined, source)
+                .catch(error => console.error("[Cage Helper]: Match and Download All failed", error))
+                .finally(() => cageArtistMatchActions.delete(artistName));
+            if (link && $target[0]?.isConnected) rematchCageResult(link, $target, $artistTag);
+        };
         addTooltip($artistNameSpan, (tip) => {
             tip.content.textContent = "";
             const renderArtistPopup = () => {
@@ -3123,13 +3172,8 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                         requestCageAction("show-artist", {
                             artist_name: artistName
                         }, undefined, noticeSource).catch(error => console.error("[Cage Helper]: Show artist failed", error));
-                    } else if (action === "search-create") {
-                        const link = matchedArtist?.links?.[0] || "";
-                        requestCageAction("artist/search-create", {
-                            artist_name: artistName,
-                            link: link
-                        }, undefined, noticeSource).catch(error => console.error("[Cage Helper]: Match and Download All  failed", error));
-                        if (link) rematchCageResult(link, $target, $artistTag);
+                    } else if (action === "search-create" && event.originalEvent?.isTrusted) {
+                        matchAndDownload(noticeSource);
                     }
                 });
 
@@ -3146,7 +3190,7 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
             repaintPopup();
             void cageRefreshArtistOnHover(artistName).catch(error =>
                 console.warn("[Cage Helper] Artist details refresh failed", error));
-        }, { preferAbove: true });
+        }, { preferAbove: true, onMatchDownload: matchAndDownload });
 
         $cageContainer.append($artistTag);
     }
@@ -3199,6 +3243,11 @@ async function addCageMatches ($target, results, options, sourceProfileUrl, refr
                 plus.disabled = false;
                 plus.textContent = "+";
             }
+        });
+        plus.addEventListener("contextmenu", event => {
+            if (!event.isTrusted || !profileKey || plus.disabled || options.isCurrent?.() === false) return;
+            event.preventDefault(); event.stopPropagation();
+            void cageRequestUnsorted(profileUrl, plus, () => plus.isConnected && options.isCurrent?.() !== false, true);
         });
         addTooltip(plus, (tip) => {
             tip.content.textContent = "";
@@ -3517,6 +3566,7 @@ function cageStartSync () {
 
 const cageProfileSlots = new WeakMap();
 const cageProfileActions = new Map();
+const cageArtistMatchActions = new Set();
 
 async function renderCageProfile (element, profileUrl, options, fresh = false, supplied) {
     const profileKey = getCageProfileUrlKey(profileUrl);
@@ -3624,6 +3674,33 @@ async function renderCageProfile (element, profileUrl, options, fresh = false, s
     });
 }
 
+async function cageRequestUnsorted (url, button, isCurrent, knownUnsorted = false) {
+    const link = cageUrlCandidates(url)[0];
+    if (!link || !isCurrent()) return;
+    const key = getCageProfileUrlKey(link);
+    if (cageProfileActions.has(key) || cageRecentAttachments.has(key) ||
+        !window.confirm("Download this account as Unsorted instead of matching the artist?")) return;
+    const pending = (async () => {
+        const current = await findCageByUrl(url, true);
+        if (!isCurrent() || !current || current.artist_accounts.length ||
+            (!knownUnsorted && current.unsorted_accounts.length)) return { result: current };
+        await requestCageAction("account/add-unsorted", {link}, undefined, button);
+        cageAnnounceMatch();
+        return { result: await findCageByUrl(url, true) };
+    })();
+    const shared = pending.catch(error => {
+        console.warn("[Cage Helper] Unsorted request failed", error);
+        return { result: null };
+    });
+    cageProfileActions.set(key, shared);
+    button.disabled = true;
+    try { await shared; }
+    finally {
+        button.disabled = false;
+        if (cageProfileActions.get(key) === shared) cageProfileActions.delete(key);
+        cageScheduleBadgeSync();
+    }
+}
 function startCageMatchAndDownload (profileUrl, anchor) {
     const link = cageUrlCandidates(profileUrl)[0];
     if (!link) return null;
@@ -4843,11 +4920,11 @@ function initializeHentaiFoundry () {
 
 
 function cageXUnavailableRoute (path) {
-    const post = /^\/([a-z0-9_]{1,15})\/status\/\d+(?:\/(?:photo|video)\/\d+)?\/?$/i.exec(path);
+    const post = /^\/([a-z0-9_]{1,15})\/status\/(\d+)(?:\/(?:photo|video)\/\d+)?\/?$/i.exec(path);
     const profile = /^\/([a-z0-9_]{1,15})(?:\/(?:all|media|with_replies|highlights|articles|likes))?\/?$/i.exec(path);
     const handle = (post || profile)?.[1];
     if (!handle || /^(?:home|explore|search|i|intent|messages|settings|notifications|login|signup|compose|tos|privacy|bookmarks|communities)$/i.test(handle)) return null;
-    return { url: 'https://x.com/' + handle, handle, post: !!post };
+    return { url: 'https://x.com/' + handle, handle, post: !!post, postId: post?.[2] };
 }
 
 function cageXNoticeMatches (raw) {
@@ -4855,10 +4932,32 @@ function cageXNoticeMatches (raw) {
     return /^(?:Account suspended|This account doesn't exist\.?|Hmm\s*(?:\.{3}|…)\s*this page doesn't exist\.(?:\s*Try searching for something else\.)?)$/i.test(text);
 }
 
-function cageXSuspendedPostNoticeMatches (raw) {
-    return /^This post is from a suspended account\.?\s*(?:Learn more)?$/i.test(raw.replace(/\s+/g, ' ').trim());
+function cageXUnavailablePostNoticeMatches (raw) {
+    const text = raw.replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').trim();
+    return /^(?:This post is from (?:a suspended account|an account that no longer exists)|You're unable to view this post because this account owner limits who can view their posts)\.?\s*(?:Learn more)?$/i.test(text);
 }
-
+const cageXTweetSelector = 'article,[data-testid="tweet"]';
+const cageXPostContent = '[data-testid="User-Name"], [data-testid="tweetText"], [data-testid="tweetPhoto"], [data-testid="videoPlayer"]';
+function cageXVisibleCurrentPost (column, route) {
+    if (!route?.post || !column) return false;
+    return [...column.querySelectorAll('a[href*="/status/"] time')].some(time => {
+        const link = time.closest('a');
+        const id = link?.pathname.match(/\/status\/(\d+)(?:\/|$)/)?.[1];
+        const tweet = time.closest(cageXTweetSelector);
+        return id === route.postId && !!tweet?.querySelector(cageXPostContent) &&
+            !time.closest('[hidden],[aria-hidden="true"],[data-cage-x-unavailable], [data-testid="quoteTweet"]');
+    });
+}
+function cageXNoticeIsEmbedded (element, column, route) {
+    if (!route?.post) return false;
+    if (element.closest('[data-testid="quoteTweet"], [data-testid="quotedTweet"]')) return true;
+    // A quote can have its own wrapper, or be a sibling of the tweet body inside the same cell.
+    for (let node = element.parentElement; node && node !== column; node = node.parentElement) {
+        if (node.matches(`${cageXTweetSelector},[data-testid="cellInnerDiv"]`) &&
+            [...node.querySelectorAll(cageXPostContent)].some(part => !part.closest('[data-cage-x-unavailable],[hidden],[aria-hidden="true"]'))) return true;
+    }
+    return false;
+}
 function cageXNativeNoticeText (element) {
     if (!element.querySelector('[data-cage-x-unavailable]')) return element.textContent || '';
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -4875,7 +4974,7 @@ function cageXSuspendedPostBanner (element, column, tweet) {
         if (part.matches('article, section, [data-testid="cellInnerDiv"]')) break;
         const text = cageXNativeNoticeText(part);
         if (text.length > 160) break;
-        if (!cageXSuspendedPostNoticeMatches(text)) {
+        if (!cageXUnavailablePostNoticeMatches(text)) {
             if (outer) break;
             continue;
         }
@@ -4894,9 +4993,9 @@ function cageXUnavailableNotice (column, route) {
     while ((node = walker.nextNode())) {
         const el = node.parentElement;
         if (!el || el.closest('[data-cage-x-unavailable],script,style,[hidden],[aria-hidden="true"]')) continue;
-        const tweet = el.closest('article,[data-testid="tweet"]');
-        if (route?.post && /this post|suspended account|learn more/i.test(node.nodeValue || '') &&
-            (!tweet || !tweet.querySelector('[data-testid="User-Name"], [data-testid="tweetText"]'))) {
+        const tweet = el.closest(cageXTweetSelector);
+        if (cageXNoticeIsEmbedded(el, column, route)) continue;
+        if (route?.post && /this post|suspended account|no longer exists|limits who|learn more/i.test(node.nodeValue || '')) {
             const banner = cageXSuspendedPostBanner(el, column, tweet);
             if (banner) return banner;
         }
@@ -5122,8 +5221,13 @@ function initializeTwitter () {
         const path = window.location.pathname;
         const route = cageXUnavailableRoute(path);
         const column = route && document.querySelector('[data-testid="primaryColumn"]');
+        const readable = cageXVisibleCurrentPost(column, route);
+        if (readable) { clearUnavailable(); return false; }
         const notice = cageXUnavailableNotice(column, route);
-        const suspended = !!(route?.post && notice && cageXSuspendedPostNoticeMatches(cageXNativeNoticeText(notice)));
+        if (unavailable?.path === path && unavailable.notice?.isConnected && cageXNoticeIsEmbedded(unavailable.notice, column, route)) {
+            clearUnavailable();
+        }
+        const suspended = !!(route?.post && notice && cageXUnavailablePostNoticeMatches(cageXNativeNoticeText(notice)));
         if (unavailable?.suspended && unavailable.path === path && route?.post) {
             const { row, profileNav } = unavailable;
             if (suspended) {
@@ -5168,6 +5272,11 @@ function initializeTwitter () {
                     plus.disabled = true;
                     const done = () => { plus.disabled = false; };
                     void work.then(done, done);
+                });
+                plus.addEventListener('contextmenu', event => {
+                    if (!event.isTrusted || plus.disabled || unavailable !== state || location.pathname !== path) return;
+                    event.preventDefault(); event.stopPropagation();
+                    void cageRequestUnsorted(route.url, plus, () => unavailable === state && location.pathname === path, true);
                 });
                 nav.append(plus); row.dataset.cageXSuspendedRow = '';
             }
